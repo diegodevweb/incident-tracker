@@ -373,7 +373,10 @@ export function MonthlyReportView({
                   </thead>
                   <tbody>
                     {correctiveActionsInPeriod.map((action) => (
-                      <tr key={`${action.incidentId}-${action.createdAt}`}>
+                      <tr
+                        key={`${action.incidentId}-${action.createdAt}`}
+                        className="[&>td]:align-top"
+                      >
                         <td className="min-w-64">
                           <Link
                             href={`/dashboard/incidents/${action.incidentId}`}
@@ -389,7 +392,7 @@ export function MonthlyReportView({
                         <td className="whitespace-nowrap">
                           {formatReportDate(action.createdAt)}
                         </td>
-                        <td className="min-w-80 text-sm text-base-content/75">
+                        <td className="min-w-80 whitespace-pre-wrap break-words text-sm text-base-content/75">
                           {action.description ?? "-"}
                         </td>
                         <td>
@@ -497,7 +500,7 @@ export function MonthlyReportView({
                       key={action.id}
                       className="app-surface-muted w-80 shrink-0 rounded-2xl border p-4"
                     >
-                      <p className="text-sm text-base-content/75">
+                      <p className="whitespace-pre-wrap break-words text-sm text-base-content/75">
                         {action.description}
                       </p>
                       <p className="mt-3 text-xs text-base-content/50">
