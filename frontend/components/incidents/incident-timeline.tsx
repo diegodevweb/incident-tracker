@@ -290,7 +290,7 @@ export function IncidentTimeline({
                           </span>
                         ) : null}
                       </div>
-                      <p className="mt-1 text-sm leading-6 text-base-content/70">
+                      <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-base-content/70">
                         {content.description}
                       </p>
                       {content.metadata ? (
