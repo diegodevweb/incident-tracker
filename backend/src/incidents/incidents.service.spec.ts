@@ -3,11 +3,17 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { IncidentLevel, IncidentStatus, UserRole } from '@prisma/client';
+import {
+  IncidentLevel,
+  IncidentSource,
+  IncidentStatus,
+  UserRole,
+} from '@prisma/client';
 import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.types';
 import { IncidentsService } from './incidents.service';
+import { TeamAlertsService } from '../team-alerts/team-alerts.service';
 
 // O que o SLA lê do chamado; o banco sempre devolve.
 const slaFields = {
@@ -57,7 +63,8 @@ describe('IncidentsService access rules', () => {
     };
     company: { findUnique: jest.Mock };
   };
-  let storage: { uploadObject: jest.Mock };
+  let storage: { uploadObject: jest.Mock; deleteObject: jest.Mock };
+  let teamAlerts: { newIncident: jest.Mock };
   let service: IncidentsService;
 
   beforeEach(() => {
@@ -87,10 +94,13 @@ describe('IncidentsService access rules', () => {
       uploadObject: jest.fn(({ key }: { key: string }) =>
         Promise.resolve({ key }),
       ),
+      deleteObject: jest.fn().mockResolvedValue(undefined),
     };
+    teamAlerts = { newIncident: jest.fn() };
     service = new IncidentsService(
       prisma as unknown as PrismaService,
       storage as unknown as StorageService,
+      teamAlerts as unknown as TeamAlertsService,
     );
   });
 
@@ -246,6 +256,85 @@ describe('IncidentsService access rules', () => {
       expect(createdData()).toMatchObject({
         companyId: 99,
         priority: IncidentLevel.ERROR,
+      });
+    });
+
+    it("alerts the team about a CLIENT's new ticket", async () => {
+      prisma.incident.create.mockResolvedValue({
+        id: 42,
+        ...slaFields,
+        title: body.title,
+        priority: IncidentLevel.CRITICAL,
+        source: IncidentSource.DASHBOARD,
+        environment: 'production',
+        attachments: [],
+        logs: [],
+        events: [],
+        comments: [],
+        company: { id: 7, name: 'Alfa Ltda' },
+        createdBy: { id: 2, name: 'Cliente Alfa' },
+      });
+
+      await service.createIncident(body, evidence, client);
+
+      expect(teamAlerts.newIncident).toHaveBeenCalledWith({
+        id: 42,
+        title: body.title,
+        priority: IncidentLevel.CRITICAL,
+        source: IncidentSource.DASHBOARD,
+        environment: 'production',
+        companyName: 'Alfa Ltda',
+        openedBy: 'Cliente Alfa',
+      });
+    });
+
+    it('does not alert the team about a ticket an ADMIN opened', async () => {
+      await service.createIncident({ ...body, companyId: 99 }, [], admin);
+
+      expect(teamAlerts.newIncident).not.toHaveBeenCalled();
+    });
+
+    it('does not alert the team when the ticket is not created', async () => {
+      prisma.incident.create.mockRejectedValue(new Error('banco fora'));
+
+      await expect(
+        service.createIncident(body, evidence, client),
+      ).rejects.toThrow('banco fora');
+      expect(storage.deleteObject).toHaveBeenCalled();
+      expect(teamAlerts.newIncident).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createErrorLog', () => {
+    it('alerts the team about a ticket opened by the webhook', async () => {
+      prisma.incident.create.mockResolvedValue({
+        id: 43,
+        title: 'Timeout na SEFAZ',
+        priority: IncidentLevel.ERROR,
+        source: IncidentSource.WEBHOOK,
+        environment: 'staging',
+        logs: [],
+        company: { id: 7, name: 'Alfa Ltda' },
+      });
+
+      await service.createErrorLog(
+        {
+          title: 'Timeout na SEFAZ',
+          description: 'A SEFAZ não respondeu',
+          message: 'ETIMEDOUT',
+          environment: 'staging',
+        },
+        { id: 3, companyId: 7 },
+      );
+
+      expect(teamAlerts.newIncident).toHaveBeenCalledWith({
+        id: 43,
+        title: 'Timeout na SEFAZ',
+        priority: IncidentLevel.ERROR,
+        source: IncidentSource.WEBHOOK,
+        environment: 'staging',
+        companyName: 'Alfa Ltda',
+        openedBy: null,
       });
     });
   });

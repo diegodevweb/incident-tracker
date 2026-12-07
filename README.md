@@ -167,6 +167,27 @@ Both sides see the same incident page: status, corrective action, timeline, atta
 
 Every status change and attachment goes to the timeline with who did it. Messages cannot be edited or deleted, and each one shows its author's name and side; the client never sees an admin's e-mail.
 
+### New incident alerts (Telegram)
+
+The API can send a Telegram message to the team when a new incident arrives: one opened by a client user on the panel or one created by the webhook. Incidents opened by an admin do not send one. The message has the number, title, company, criticality with its response target, environment, who opened it and a link to the incident; it never carries the description or the attachments.
+
+The first incident of a burst is sent right away; the ones that arrive in the next 5 seconds go together in one message, most critical first. A failed delivery never blocks the incident: it only logs a `WARN` in the `api` logs.
+
+To turn it on (no phone number is involved: the bot talks to the chat you start with it):
+
+1. In Telegram, talk to **@BotFather**, send `/newbot` and pick a name and a username ending in `bot`. It answers with the bot token (`123456789:AA...`). Treat it as a password: whoever has it can post as the bot
+2. Open your bot (`t.me/<username>`) and press **Start**. A bot cannot write to someone who never wrote to it. For a team group, add the bot to the group and send any message there
+3. Find the chat id. This asks for the token without leaving it in the shell history and prints the id of every chat that wrote to the bot (a group's id is negative):
+
+   ```bash
+   read -rs TELEGRAM_BOT_TOKEN && curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getUpdates" | grep -o '"chat":{"id":-\?[0-9]*'
+   ```
+
+4. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env` (several chats: ids separated by commas) and run `docker compose -f docker-compose.prod.yml up -d`. In production the link uses `DOMAIN`; locally, set `PANEL_URL` (for example `http://localhost:3000`) in `backend/.env`
+5. The `api` log says `Avisos de chamado novo no Telegram ligados (1 conversa)` on start. Open an incident as a client user to see the message
+
+To turn it off, empty both variables and run `up -d` again.
+
 ### Creating admins
 
 The development seed never runs with `NODE_ENV=production`, so a new production database has no users at all, and the **Admins** page needs an admin to sign in first. The first admin is created with a command that talks straight to the database (`DATABASE_URL` is required) and runs from the built code. After that, admins are usually added on the **Admins** page, but the command keeps working:
@@ -280,7 +301,7 @@ git clone https://github.com/diegodevweb/incident-tracker.git && cd incident-tra
 cp .env.production.example .env && chmod 600 .env
 ```
 
-Fill in `.env` (the file says how to generate each secret): `DOMAIN`, `ACME_EMAIL`, the two MySQL passwords (`openssl rand -hex 24`), `JWT_SECRET` (`openssl rand -base64 48`) and the `STORAGE_*` values from the R2 step (`STORAGE_REGION` stays `auto`). Avoid `$` in values. `docker compose -f docker-compose.prod.yml config --quiet` refuses to continue and names the variable when a required one is empty.
+Fill in `.env` (the file says how to generate each secret): `DOMAIN`, `ACME_EMAIL`, the two MySQL passwords (`openssl rand -hex 24`), `JWT_SECRET` (`openssl rand -base64 48`) and the `STORAGE_*` values from the R2 step (`STORAGE_REGION` stays `auto`). Avoid `$` in values. `TELEGRAM_*` are optional: see [New incident alerts](#new-incident-alerts-telegram). `docker compose -f docker-compose.prod.yml config --quiet` refuses to continue and names the variable when a required one is empty.
 
 **4. First start**
 
@@ -383,6 +404,7 @@ Migrations only move forward. If the failed version applied a new one, the old c
 * `STORAGE_*`: change them in `.env`, run `up -d`, and revoke the old token in Cloudflare
 * `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD`: the MySQL image only reads them to create an empty database, so editing `.env` later changes nothing by itself. Change the password inside MySQL first (`ALTER USER 'incident'@'%' IDENTIFIED BY '...'`, run through `docker compose -f docker-compose.prod.yml exec mysql mysql -uroot -p`), then update `.env` and run `up -d`
 * Webhook keys: revoke and recreate them on the company page
+* `TELEGRAM_BOT_TOKEN`: send `/revoke` to @BotFather, put the new token in `.env` and run `up -d`
 
 **Careful with.** `docker compose -f docker-compose.prod.yml down -v` deletes the database and the certificates; plain `down` keeps them. The panel sends `Strict-Transport-Security` with `includeSubDomains`, so once a browser has visited the domain, none of its subdomains works without HTTPS.
 
@@ -396,6 +418,7 @@ Migrations only move forward. If the failed version applied a new one, the old c
 | Opening an incident with an attachment fails with `500`, and the `api` log has a bucket `WARN` on start | `STORAGE_ENDPOINT`, `STORAGE_BUCKET` and the keys in `.env`. The bucket must exist, and the token must be able to read and write objects in it |
 | `migrate` exits with an error | Its logs show the migration or the database error. A password that no longer matches the database (see Secrets) shows up here |
 | Logins are refused with `429` for everyone | The panel is not seeing client IPs: the DNS is proxied by Cloudflare, or another proxy sits in front of Caddy |
+| No Telegram message for a new incident | The `api` log on start: without the `ligados` line, a `WARN` names the missing or malformed variable. Delivery failures log a `WARN` with Telegram's answer: `chat not found` means the chat id is wrong or nobody pressed Start on the bot; `Unauthorized` means the token is wrong or was revoked. Incidents opened by an admin never send one |
 | Webhook answers `401` | The key is wrong, was revoked, or the company is disabled; keys are created on the company page |
 
 ---

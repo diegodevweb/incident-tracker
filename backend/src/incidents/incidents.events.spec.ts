@@ -9,6 +9,7 @@ import {
 import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { IncidentsService } from './incidents.service';
+import { TeamAlertsService } from '../team-alerts/team-alerts.service';
 
 const admin: JwtPayload = {
   sub: 1,
@@ -97,7 +98,11 @@ describe('IncidentsService audit events', () => {
       deleteObject: jest.fn(),
       getDownloadUrl: jest.fn().mockResolvedValue('https://signed.example/x'),
     };
-    service = new IncidentsService(prisma as unknown as PrismaService, storage);
+    service = new IncidentsService(
+      prisma as unknown as PrismaService,
+      storage,
+      { newIncident: jest.fn() } as unknown as TeamAlertsService,
+    );
   });
 
   const lastWrite = (mock: jest.Mock) => {
