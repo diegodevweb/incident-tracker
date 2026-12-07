@@ -88,6 +88,12 @@ services:
       STORAGE_SECRET_ACCESS_KEY: ${STORAGE_SECRET_ACCESS_KEY:?defina STORAGE_SECRET_ACCESS_KEY no .env}
       STORAGE_REGION: ${STORAGE_REGION:-auto}
       STORAGE_FORCE_PATH_STYLE: ${STORAGE_FORCE_PATH_STYLE:-true}
+      # Avisos de chamado novo no Telegram, opcionais (ver o README). A API sai
+      # para a internet pela rede "edge".
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      # O link do chamado no aviso.
+      PANEL_URL: https://${DOMAIN}
     depends_on:
       mysql:
         condition: service_healthy

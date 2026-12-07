@@ -3,6 +3,7 @@ import { IncidentLevel, IncidentStatus, UserRole } from '@prisma/client';
 import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { IncidentsService } from './incidents.service';
+import { TeamAlertsService } from '../team-alerts/team-alerts.service';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00]);
@@ -81,7 +82,11 @@ describe('IncidentsService uploads', () => {
       deleteObject: jest.fn().mockResolvedValue(undefined),
       getDownloadUrl: jest.fn().mockResolvedValue('https://signed.example/x'),
     };
-    service = new IncidentsService(prisma as unknown as PrismaService, storage);
+    service = new IncidentsService(
+      prisma as unknown as PrismaService,
+      storage,
+      { newIncident: jest.fn() } as unknown as TeamAlertsService,
+    );
   });
 
   const uploadedKeys = () =>

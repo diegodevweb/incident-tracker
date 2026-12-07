@@ -1,0 +1,149 @@
+import { IncidentLevel, IncidentSource } from '@prisma/client';
+import type { NewIncidentAlert } from './new-incident-alert';
+import { MAX_LISTED_INCIDENTS, newIncidentsMessage } from './telegram-message';
+
+const PANEL = 'https://painel.exemplo.com';
+
+const alert = (
+  overrides: Partial<NewIncidentAlert> = {},
+): NewIncidentAlert => ({
+  id: 42,
+  title: 'Nota rejeitada na filial 3',
+  priority: IncidentLevel.CRITICAL,
+  source: IncidentSource.DASHBOARD,
+  environment: 'production',
+  companyName: 'Alfa Ltda',
+  openedBy: 'Maria Souza',
+  ...overrides,
+});
+
+describe('newIncidentsMessage', () => {
+  it('describes a single ticket with the panel names, the target and the link', () => {
+    expect(newIncidentsMessage([alert()], 0, PANEL)).toBe(
+      [
+        '🆕 <b>Novo chamado #42</b>',
+        '<b>Nota rejeitada na filial 3</b>',
+        '',
+        'Cliente: Alfa Ltda',
+        'Criticidade: Crítica (responder até 2h úteis)',
+        'Ambiente: Produção',
+        'Aberto no painel por Maria Souza',
+        '',
+        '<a href="https://painel.exemplo.com/dashboard/incidents/42">Abrir no painel</a>',
+      ].join('\n'),
+    );
+  });
+
+  it('uses the log level names for a webhook ticket', () => {
+    const text = newIncidentsMessage(
+      [
+        alert({
+          source: IncidentSource.WEBHOOK,
+          priority: IncidentLevel.ERROR,
+          environment: 'qa-2',
+          openedBy: null,
+        }),
+      ],
+      0,
+      PANEL,
+    );
+
+    expect(text).toContain('Criticidade: Erro (responder até 4h úteis)');
+    expect(text).toContain('Ambiente: qa-2');
+    expect(text).toContain('Aberto pelo webhook');
+  });
+
+  it('leaves the link out when the panel address is not set', () => {
+    const text = newIncidentsMessage([alert()], 0, null);
+
+    expect(text).not.toContain('<a ');
+    expect(text.endsWith('Aberto no painel por Maria Souza')).toBe(true);
+  });
+
+  it('escapes what the client typed, so the HTML stays valid', () => {
+    const text = newIncidentsMessage(
+      [
+        alert({
+          title: 'Erro <b>"500"</b> & cia',
+          companyName: 'A&B <Comércio>',
+        }),
+      ],
+      0,
+      PANEL,
+    );
+
+    expect(text).toContain(
+      '<b>Erro &lt;b&gt;&quot;500&quot;&lt;/b&gt; &amp; cia</b>',
+    );
+    expect(text).toContain('Cliente: A&amp;B &lt;Comércio&gt;');
+  });
+
+  it('cuts a very long title', () => {
+    const text = newIncidentsMessage(
+      [alert({ title: 'x'.repeat(500) })],
+      0,
+      PANEL,
+    );
+
+    expect(text).toContain(`<b>${'x'.repeat(199)}…</b>`);
+  });
+
+  it('lists a burst, the most critical first', () => {
+    const text = newIncidentsMessage(
+      [
+        alert({ id: 1, priority: IncidentLevel.INFO, title: 'Dúvida' }),
+        alert({ id: 2, priority: IncidentLevel.CRITICAL, title: 'Fora do ar' }),
+      ],
+      0,
+      PANEL,
+    );
+
+    expect(text).toBe(
+      [
+        '🆕 <b>2 chamados novos</b>',
+        '',
+        '• <a href="https://painel.exemplo.com/dashboard/incidents/2">#2</a> Crítica · Alfa Ltda: Fora do ar',
+        '• <a href="https://painel.exemplo.com/dashboard/incidents/1">#1</a> Baixa · Alfa Ltda: Dúvida',
+        '',
+        '<a href="https://painel.exemplo.com/dashboard/incidents">Abrir no painel</a>',
+      ].join('\n'),
+    );
+  });
+
+  it('counts what did not fit in the list', () => {
+    const alerts = Array.from({ length: MAX_LISTED_INCIDENTS + 2 }, (_, i) =>
+      alert({ id: i + 1 }),
+    );
+
+    const text = newIncidentsMessage(alerts, 5, null);
+
+    expect(text.startsWith('🆕 <b>15 chamados novos</b>')).toBe(true);
+    expect(text.match(/^• /gm)).toHaveLength(MAX_LISTED_INCIDENTS);
+    expect(text).toContain('… e mais 7');
+  });
+
+  it('turns a single alert plus omitted ones into a list', () => {
+    const text = newIncidentsMessage([alert()], 3, null);
+
+    expect(text).toContain('<b>4 chamados novos</b>');
+    expect(text).toContain('… e mais 3');
+  });
+
+  it('stays under the Telegram limit with the longest possible fields', () => {
+    const alerts = Array.from({ length: 20 }, (_, i) =>
+      alert({
+        id: 100000 + i,
+        title: '&'.repeat(191),
+        companyName: '<'.repeat(191),
+      }),
+    );
+
+    // O Telegram conta o texto depois de ler o HTML: as entidades viram um
+    // caractere e as tags somem.
+    const visible = newIncidentsMessage(alerts, 999, PANEL)
+      .replace(/<[^>]+>/g, '')
+      .replace(/&[a-z]+;/g, '_');
+
+    expect(visible.length).toBeLessThan(4096);
+  });
+});

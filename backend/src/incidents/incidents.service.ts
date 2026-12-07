@@ -61,6 +61,8 @@ import {
 import { randomUUID } from 'node:crypto';
 import { JwtPayload } from '../auth/jwt-payload.interface';
 import type { AuthenticatedWebhookKey } from '../webhook-keys/webhook-keys.service';
+import { TeamAlertsService } from '../team-alerts/team-alerts.service';
+import { toNewIncidentAlert } from '../team-alerts/new-incident-alert';
 
 type UploadedAttachment = {
   buffer: Buffer;
@@ -160,6 +162,7 @@ export class IncidentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storageService: StorageService,
+    private readonly teamAlerts: TeamAlertsService,
   ) {}
 
   // Exemplos que o cliente reconhece na própria rotina: sem eles, tudo vira
@@ -450,6 +453,11 @@ export class IncidentsService {
         include: INCIDENT_DETAIL_INCLUDE,
       }),
     );
+
+    // Chamado aberto pela própria equipe não precisa avisar a equipe.
+    if (user.role !== UserRole.ADMIN) {
+      this.teamAlerts.newIncident(toNewIncidentAlert(incident));
+    }
 
     return {
       message: 'Ticket criado com sucesso',
@@ -994,6 +1002,8 @@ export class IncidentsService {
         company: { select: PUBLIC_COMPANY_SELECT },
       },
     });
+
+    this.teamAlerts.newIncident(toNewIncidentAlert(incidentLog));
 
     return {
       message: 'Erro cadastrado com sucesso',
