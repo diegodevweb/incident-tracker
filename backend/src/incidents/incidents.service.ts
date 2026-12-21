@@ -28,6 +28,7 @@ import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { CreatePreventiveActionDto } from './dto/create-preventive-action.dto';
 import { CreateIncidentCommentDto } from './dto/create-incident-comment.dto';
 import { DeleteIncidentDto } from './dto/delete-incident.dto';
+import { ReviewFixDto } from './dto/review-fix.dto';
 import { StorageService } from '../storage/storage.types';
 import { detectImageType } from '../storage/detect-image-type';
 import { truncateFilename } from './filenames';
@@ -49,6 +50,12 @@ import {
   toPublicIncidentComment,
 } from './incident-comments';
 import { INCIDENT_TRIAGES_QUERY, toAgentTriage } from './incident-triages';
+import {
+  FIX_REVIEW_FROM,
+  FIX_REVIEW_TO,
+  INCIDENT_FIXES_QUERY,
+  toAgentFix,
+} from './incident-fixes';
 import {
   type IncidentNotice,
   noticesForIncidentUpdate,
@@ -82,8 +89,10 @@ const INCIDENT_DETAIL_INCLUDE = {
   logs: { orderBy: { occurredAt: 'desc' } },
   events: INCIDENT_EVENTS_QUERY,
   comments: INCIDENT_COMMENTS_QUERY,
-  // Só para admin: presentIncidentDetail tira as triagens da resposta do cliente.
+  // Só para admin: presentIncidentDetail tira as triagens e as correções do
+  // agente da resposta do cliente.
   triages: INCIDENT_TRIAGES_QUERY,
+  fixes: INCIDENT_FIXES_QUERY,
 } satisfies Prisma.IncidentInclude;
 
 type IncidentDetailRow = Prisma.IncidentGetPayload<{
@@ -803,6 +812,70 @@ export class IncidentsService {
     return this.presentIncidentDetail(incident, user);
   }
 
+  /**
+   * A revisão da correção que o agente propôs. Aprovar (também depois de uma
+   * falha, para tentar de novo) e pedir ajuste acionam o agente; descartar
+   * encerra. Nada vai para o repositório antes de um admin aprovar, e o
+   * agente aplica exatamente o diff aprovado.
+   */
+  async reviewFix(
+    id: number,
+    fixId: number,
+    data: ReviewFixDto,
+    user: JwtPayload,
+  ) {
+    const fix = await this.prisma.incidentFix.findFirst({
+      where: { id: fixId, incidentId: id, incident: { deletedAt: null } },
+      select: { id: true },
+    });
+
+    if (!fix) {
+      throw new NotFoundException(`Correção não encontrada para o ID ${fixId}`);
+    }
+
+    const note = data.note || null;
+
+    if (data.decision === 'REQUEST_CHANGES' && !note) {
+      throw new BadRequestException(
+        'Diga o que ajustar: é o que o agente vai seguir',
+      );
+    }
+
+    // A condição no status evita duas revisões ao mesmo tempo (dois admins, ou
+    // um clique duplo) e a revisão de algo que o agente já substituiu.
+    const { count } = await this.prisma.incidentFix.updateMany({
+      where: { id: fix.id, status: { in: FIX_REVIEW_FROM[data.decision] } },
+      data: {
+        status: FIX_REVIEW_TO[data.decision],
+        reviewedById: user.sub,
+        reviewedAt: new Date(),
+        reviewNote: note,
+        ...(data.decision === 'APPROVE' ? { failureReason: null } : {}),
+      },
+    });
+
+    if (!count) {
+      throw new ConflictException(
+        'Esta correção já foi revisada ou mudou de estado: recarregue a página',
+      );
+    }
+
+    if (data.decision !== 'DISCARD') {
+      this.agentTrigger.fixReviewed(
+        fix.id,
+        id,
+        data.decision === 'APPROVE' ? 'APPROVED' : 'CHANGES_REQUESTED',
+      );
+    }
+
+    const incident = await this.prisma.incident.findUniqueOrThrow({
+      where: { id },
+      include: INCIDENT_DETAIL_INCLUDE,
+    });
+
+    return this.presentIncidentDetail(incident, user);
+  }
+
   // O admin escreve quando quiser; o cliente responde depois que um admin
   // escreveu a primeira mensagem do chamado.
   async addComment(
@@ -1359,16 +1432,20 @@ export class IncidentsService {
     incident: IncidentDetailRow,
     user: JwtPayload,
   ) {
-    // As triagens saem do resto mesmo para o admin, que as recebe à parte: o
-    // cliente nunca vê a leitura do agente nem o rascunho de resposta.
-    const { events, comments, triages, ...rest } = incident;
+    // As triagens e as correções saem do resto mesmo para o admin, que as
+    // recebe à parte: o cliente nunca vê a leitura do agente, o rascunho de
+    // resposta nem o código.
+    const { events, comments, triages, fixes, ...rest } = incident;
 
     return {
       ...(await this.resolveIncidentAttachmentUrls(withSla(rest))),
       events: events.map(toPublicIncidentEvent),
       comments: comments.map(toPublicIncidentComment),
       ...(user.role === UserRole.ADMIN
-        ? { agentTriages: triages.map(toAgentTriage) }
+        ? {
+            agentTriages: triages.map(toAgentTriage),
+            agentFixes: fixes.map(toAgentFix),
+          }
         : {}),
       canDelete:
         !incident.deletedAt &&

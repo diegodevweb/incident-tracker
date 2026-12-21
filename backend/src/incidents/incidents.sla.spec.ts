@@ -86,6 +86,7 @@ describe('IncidentsService first response SLA', () => {
     events: [],
     comments: [],
     triages: [],
+    fixes: [],
     ...overrides,
   });
 

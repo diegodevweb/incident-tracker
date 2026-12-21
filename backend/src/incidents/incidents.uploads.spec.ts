@@ -69,6 +69,7 @@ describe('IncidentsService uploads', () => {
     events: [],
     comments: [],
     triages: [],
+    fixes: [],
     company: {},
   };
 

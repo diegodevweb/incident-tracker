@@ -1,4 +1,4 @@
-import type { AgentTriageAlert } from './agent-triage-alert';
+import type { AgentFixAlert, AgentTriageAlert } from './agent-triage-alert';
 import type { NewIncidentAlert } from './new-incident-alert';
 
 /**
@@ -21,4 +21,7 @@ export abstract class TeamAlertChannel {
 
   /** A triagem que o agente acabou de gravar. Também não deve lançar. */
   abstract sendAgentTriage(alert: AgentTriageAlert): Promise<void>;
+
+  /** Correção nova, PR aberto ou falha. Também não deve lançar. */
+  abstract sendAgentFix(alert: AgentFixAlert): Promise<void>;
 }

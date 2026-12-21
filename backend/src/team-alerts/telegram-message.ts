@@ -1,5 +1,5 @@
 import { FIRST_RESPONSE_TARGET_LABEL } from '../incidents/sla';
-import type { AgentTriageAlert } from './agent-triage-alert';
+import type { AgentFixAlert, AgentTriageAlert } from './agent-triage-alert';
 import {
   type NewIncidentAlert,
   PRIORITY_SEVERITY,
@@ -162,8 +162,69 @@ export function agentTriageMessage(
     }
   }
 
+  if (alert.fixRepository) {
+    lines.push(
+      '',
+      `🛠 <b>Correção proposta</b> em ${plain(alert.fixRepository, MAX_NAME_LENGTH)}: revise o diff e aprove no painel. Nada vai para o repositório antes disso.`,
+    );
+  }
+
   if (alert.hasDraftReply) {
     lines.push('', '✍️ Tem um rascunho de resposta ao cliente no painel.');
+  }
+
+  if (panelUrl) {
+    lines.push(
+      '',
+      link(incidentUrl(panelUrl, alert.incidentId), 'Abrir no painel'),
+    );
+  }
+
+  return lines.join('\n');
+}
+
+const FIX_HEADLINE: Record<AgentFixAlert['event'], string> = {
+  PROPOSED: '🛠 <b>Nova versão da correção do chamado #{id}</b>',
+  PR_OPENED: '✅ <b>PR aberto para o chamado #{id}</b>',
+  FAILED: '⚠️ <b>Não consegui abrir o PR do chamado #{id}</b>',
+};
+
+/**
+ * O que aconteceu com uma correção: versão nova esperando aprovação, PR
+ * aberto (o merge e o deploy são da equipe) ou falha ao aplicar o diff.
+ */
+export function agentFixMessage(alert: AgentFixAlert, panelUrl: string | null) {
+  const lines = [
+    FIX_HEADLINE[alert.event].replace('{id}', String(alert.incidentId)),
+    `<b>${plain(alert.title, MAX_TITLE_LENGTH)}</b>`,
+    '',
+    `Repositório: ${plain(alert.repository, MAX_NAME_LENGTH)}`,
+  ];
+
+  if (alert.event === 'PROPOSED') {
+    lines.push(
+      '',
+      plain(alert.summary, MAX_SUMMARY_LENGTH),
+      '',
+      'Revise o diff e aprove no painel.',
+    );
+  }
+
+  if (alert.event === 'PR_OPENED' && alert.pullRequestUrl) {
+    lines.push(
+      '',
+      link(alert.pullRequestUrl, 'Ver o pull request'),
+      'O merge e o deploy ficam com você.',
+    );
+  }
+
+  if (alert.event === 'FAILED') {
+    lines.push(
+      '',
+      `Motivo: ${plain(alert.failureReason ?? 'não informado', MAX_SECTION_LENGTH)}`,
+      '',
+      'No painel, tente de novo ou peça um ajuste.',
+    );
   }
 
   if (panelUrl) {

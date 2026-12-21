@@ -5,6 +5,7 @@ import {
   MAX_TRIGGER_ATTEMPTS,
   MIN_TRIGGER_INTERVAL_MS,
   TRIGGER_DEBOUNCE_MS,
+  describeWork,
   parseRetryAfter,
   triggerText,
 } from './agent-trigger.service';
@@ -96,8 +97,8 @@ describe('AgentTriggerService', () => {
         },
         body: {
           text: triggerText([
-            [1, 'NEW'],
-            [2, 'REOPENED'],
+            { kind: 'triage', incidentId: 1, reason: 'NEW' },
+            { kind: 'triage', incidentId: 2, reason: 'REOPENED' },
           ]),
         },
       },
@@ -207,18 +208,68 @@ describe('AgentTriggerService', () => {
     service.onModuleDestroy();
     expect(service.scheduled).toBe(false);
   });
+
+  it('fires for a reviewed fix, keeping only the latest decision', async () => {
+    const service = serviceWith();
+
+    service.fixReviewed(5, 9, 'CHANGES_REQUESTED');
+    service.incidentNeedsTriage(9, 'NEW');
+    service.fixReviewed(5, 9, 'APPROVED');
+    await jest.advanceTimersByTimeAsync(TRIGGER_DEBOUNCE_MS);
+
+    expect(sentRequests().map((request) => request.body.text)).toEqual([
+      triggerText([
+        { kind: 'fix', fixId: 5, incidentId: 9, outcome: 'APPROVED' },
+        { kind: 'triage', incidentId: 9, reason: 'NEW' },
+      ]),
+    ]);
+  });
+
+  it('does nothing for a reviewed fix while disabled', async () => {
+    const service = serviceWith(null);
+
+    service.fixReviewed(5, 9, 'APPROVED');
+    await jest.advanceTimersByTimeAsync(TRIGGER_DEBOUNCE_MS);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('triggerText', () => {
   it('only carries ticket numbers, never text written by the client', () => {
     expect(
       triggerText([
-        [12, 'NEW'],
-        [15, 'REOPENED'],
+        { kind: 'triage', incidentId: 12, reason: 'NEW' },
+        { kind: 'triage', incidentId: 15, reason: 'REOPENED' },
       ]),
     ).toBe(
-      'Chamados que pediram triagem: #12 (novo), #15 (reaberto). Comece pela fila (GET /agent/queue): ela também traz os que ficaram para trás.',
+      'Chamados que pediram triagem: #12 (novo), #15 (reaberto). Siga a ordem das instruções: correções aprovadas (GET /agent/fixes?status=APPROVED), ajustes pedidos (GET /agent/fixes?status=CHANGES_REQUESTED) e a fila de triagem (GET /agent/queue), que também traz o que ficou para trás.',
     );
+  });
+
+  it('lists reviewed fixes before the triage, never the review note', () => {
+    expect(
+      triggerText([
+        { kind: 'triage', incidentId: 12, reason: 'NEW' },
+        { kind: 'fix', fixId: 5, incidentId: 9, outcome: 'APPROVED' },
+        { kind: 'fix', fixId: 6, incidentId: 10, outcome: 'CHANGES_REQUESTED' },
+      ]),
+    ).toMatch(
+      /^Correções aprovadas: #5 \(chamado #9\)\. Correções com ajuste pedido: #6 \(chamado #10\)\. Chamados que pediram triagem: #12 \(novo\)\. Siga a ordem/,
+    );
+  });
+});
+
+describe('describeWork', () => {
+  it('counts each kind of work for the log', () => {
+    expect(
+      describeWork([
+        { kind: 'triage', incidentId: 1, reason: 'NEW' },
+        { kind: 'triage', incidentId: 2, reason: 'NEW' },
+        { kind: 'fix', fixId: 5, incidentId: 9, outcome: 'APPROVED' },
+        { kind: 'fix', fixId: 6, incidentId: 9, outcome: 'CHANGES_REQUESTED' },
+      ]),
+    ).toBe('2 chamados para triagem, 1 correção aprovada, 1 ajuste pedido');
   });
 });
 

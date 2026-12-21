@@ -83,6 +83,7 @@ describe('IncidentsService client actions', () => {
     events: [],
     comments: [],
     triages: [],
+    fixes: [],
     ...overrides,
   });
 

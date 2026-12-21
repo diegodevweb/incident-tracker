@@ -11,7 +11,10 @@ import {
 import { AgentTokenGuard } from './agent-token.guard';
 import { AgentService } from './agent.service';
 import { CreateTriageDto } from './dto/create-triage.dto';
+import { ProposedFixDto } from './dto/proposed-fix.dto';
+import { FixResultDto } from './dto/fix-result.dto';
 import {
+  AgentFixesQueryDto,
   AgentQueueQueryDto,
   AgentSearchQueryDto,
 } from './dto/agent-queries.dto';
@@ -51,5 +54,26 @@ export class AgentController {
     @Body() body: CreateTriageDto,
   ) {
     return this.agentService.createTriage(id, body);
+  }
+
+  @Get('fixes')
+  listFixes(@Query() query: AgentFixesQueryDto) {
+    return this.agentService.listFixes(query);
+  }
+
+  @Post('fixes/:id/versions')
+  reviseFix(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: ProposedFixDto,
+  ) {
+    return this.agentService.reviseFix(id, body);
+  }
+
+  @Post('fixes/:id/result')
+  recordFixResult(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: FixResultDto,
+  ) {
+    return this.agentService.recordFixResult(id, body);
   }
 }

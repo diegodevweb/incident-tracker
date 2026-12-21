@@ -88,6 +88,7 @@ describe('IncidentsService pagination, report limits and user exposure', () => {
     events: [],
     comments: [],
     triages: [],
+    fixes: [],
     ...overrides,
   });
 

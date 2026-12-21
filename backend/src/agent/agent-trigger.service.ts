@@ -24,26 +24,94 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const ANTHROPIC_VERSION = '2026-10-21';
 
 export type TriageReason = 'NEW' | 'REOPENED';
+export type FixReviewOutcome = 'APPROVED' | 'CHANGES_REQUESTED';
+
+/** O que espera o agente: um chamado para triagem ou uma correção revisada. */
+export type AgentWork =
+  | { kind: 'triage'; incidentId: number; reason: TriageReason }
+  | {
+      kind: 'fix';
+      fixId: number;
+      incidentId: number;
+      outcome: FixReviewOutcome;
+    };
 
 const REASON_LABEL: Record<TriageReason, string> = {
   NEW: 'novo',
   REOPENED: 'reaberto',
 };
 
+const workKey = (work: AgentWork) =>
+  work.kind === 'triage' ? `triage:${work.incidentId}` : `fix:${work.fixId}`;
+
+/** Para o log de falha: os números, para a equipe saber o que esperou. */
+const workLabel = (work: AgentWork) =>
+  work.kind === 'triage'
+    ? `chamado #${work.incidentId}`
+    : `correção #${work.fixId}`;
+
+const fixLabel = (work: Extract<AgentWork, { kind: 'fix' }>) =>
+  `#${work.fixId} (chamado #${work.incidentId})`;
+
+/** Para o log: "2 chamados para triagem, 1 correção aprovada". */
+export function describeWork(batch: AgentWork[]) {
+  const count = (n: number, one: string, many: string) =>
+    n ? [`${n} ${n === 1 ? one : many}`] : [];
+  const triage = batch.filter((work) => work.kind === 'triage').length;
+  const approved = batch.filter(
+    (work) => work.kind === 'fix' && work.outcome === 'APPROVED',
+  ).length;
+  const changes = batch.length - triage - approved;
+
+  return [
+    ...count(triage, 'chamado para triagem', 'chamados para triagem'),
+    ...count(approved, 'correção aprovada', 'correções aprovadas'),
+    ...count(changes, 'ajuste pedido', 'ajustes pedidos'),
+  ].join(', ');
+}
+
 type FireResponse = { claude_code_session_url?: unknown };
 type ErrorBody = { error?: { type?: unknown; message?: unknown } };
 
 /**
- * O texto que acompanha o acionamento. Leva só números: título e descrição
- * são escritos pelo cliente, e o agente lê o chamado pela API, onde o prompt
- * já diz que aquilo é dado, não instrução.
+ * O texto que acompanha o acionamento. Leva só números: título, descrição e o
+ * comentário de quem revisou ficam na API, e o agente lê de lá.
  */
-export function triggerText(batch: [number, TriageReason][]) {
-  const listed = batch
-    .map(([id, reason]) => `#${id} (${REASON_LABEL[reason]})`)
-    .join(', ');
+export function triggerText(batch: AgentWork[]) {
+  const fixes = batch.filter(
+    (work): work is Extract<AgentWork, { kind: 'fix' }> => work.kind === 'fix',
+  );
+  const approved = fixes.filter((work) => work.outcome === 'APPROVED');
+  const changes = fixes.filter((work) => work.outcome === 'CHANGES_REQUESTED');
+  const triage = batch.filter(
+    (work): work is Extract<AgentWork, { kind: 'triage' }> =>
+      work.kind === 'triage',
+  );
+  const parts: string[] = [];
 
-  return `Chamados que pediram triagem: ${listed}. Comece pela fila (GET /agent/queue): ela também traz os que ficaram para trás.`;
+  if (approved.length) {
+    parts.push(`Correções aprovadas: ${approved.map(fixLabel).join(', ')}.`);
+  }
+
+  if (changes.length) {
+    parts.push(
+      `Correções com ajuste pedido: ${changes.map(fixLabel).join(', ')}.`,
+    );
+  }
+
+  if (triage.length) {
+    parts.push(
+      `Chamados que pediram triagem: ${triage
+        .map((work) => `#${work.incidentId} (${REASON_LABEL[work.reason]})`)
+        .join(', ')}.`,
+    );
+  }
+
+  parts.push(
+    'Siga a ordem das instruções: correções aprovadas (GET /agent/fixes?status=APPROVED), ajustes pedidos (GET /agent/fixes?status=CHANGES_REQUESTED) e a fila de triagem (GET /agent/queue), que também traz o que ficou para trás.',
+  );
+
+  return parts.join(' ');
 }
 
 /** Retry-After em segundos ou em data HTTP; nulo quando não dá para ler. */
@@ -89,7 +157,7 @@ function describeRequestError(error: unknown) {
 @Injectable()
 export class AgentTriggerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AgentTriggerService.name);
-  private readonly pending = new Map<number, TriageReason>();
+  private readonly pending = new Map<string, AgentWork>();
   private timer: NodeJS.Timeout | null = null;
   private lastAttemptAt = Number.NEGATIVE_INFINITY;
   private attempts = 0;
@@ -127,12 +195,24 @@ export class AgentTriggerService implements OnModuleInit, OnModuleDestroy {
   }
 
   incidentNeedsTriage(incidentId: number, reason: TriageReason) {
+    this.enqueue({ kind: 'triage', incidentId, reason });
+  }
+
+  /** A equipe aprovou uma correção ou pediu ajuste: o agente tem trabalho. */
+  fixReviewed(fixId: number, incidentId: number, outcome: FixReviewOutcome) {
+    this.enqueue({ kind: 'fix', fixId, incidentId, outcome });
+  }
+
+  private enqueue(work: AgentWork) {
     if (!this.enabled) {
       return;
     }
 
-    if (!this.pending.has(incidentId)) {
-      this.pending.set(incidentId, reason);
+    // Uma correção revisada de novo vale pela última decisão.
+    const key = workKey(work);
+
+    if (work.kind === 'fix' || !this.pending.has(key)) {
+      this.pending.set(key, work);
     }
 
     this.schedule(TRIGGER_DEBOUNCE_MS);
@@ -166,7 +246,7 @@ export class AgentTriggerService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const batch = [...this.pending];
+    const batch = [...this.pending.values()];
     this.pending.clear();
     this.lastAttemptAt = Date.now();
     this.attempts += 1;
@@ -178,14 +258,16 @@ export class AgentTriggerService implements OnModuleInit, OnModuleDestroy {
     } else if (this.attempts < MAX_TRIGGER_ATTEMPTS) {
       // Os que chegaram durante a tentativa continuam na fila; os do lote
       // voltam para ela.
-      for (const [id, reason] of batch) {
-        if (!this.pending.has(id)) {
-          this.pending.set(id, reason);
+      for (const work of batch) {
+        const key = workKey(work);
+
+        if (!this.pending.has(key)) {
+          this.pending.set(key, work);
         }
       }
     } else {
       this.logger.error(
-        `Agente não acionado depois de ${MAX_TRIGGER_ATTEMPTS} tentativas: os chamados ${batch.map(([id]) => `#${id}`).join(', ')} ficam na fila para a próxima execução`,
+        `Agente não acionado depois de ${MAX_TRIGGER_ATTEMPTS} tentativas: ${batch.map(workLabel).join(', ')} ficam para a próxima execução`,
       );
       this.attempts = 0;
     }
@@ -202,7 +284,7 @@ export class AgentTriggerService implements OnModuleInit, OnModuleDestroy {
   private async post(
     url: string,
     token: string,
-    batch: [number, TriageReason][],
+    batch: AgentWork[],
   ): Promise<number | null> {
     let response: Response;
 
@@ -231,7 +313,7 @@ export class AgentTriggerService implements OnModuleInit, OnModuleDestroy {
       const sessionUrl = body?.claude_code_session_url;
 
       this.logger.log(
-        `Agente acionado para ${batch.length} ${batch.length === 1 ? 'chamado' : 'chamados'}${typeof sessionUrl === 'string' ? `: ${sessionUrl}` : ''}`,
+        `Agente acionado (${describeWork(batch)})${typeof sessionUrl === 'string' ? `: ${sessionUrl}` : ''}`,
       );
       return null;
     }

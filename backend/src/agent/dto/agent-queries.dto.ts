@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -8,7 +9,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { IncidentStatus } from '@prisma/client';
+import { IncidentFixStatus, IncidentStatus } from '@prisma/client';
 import { MAX_VARCHAR_LENGTH } from '../../incidents/limits';
 
 export const DEFAULT_QUEUE_LIMIT = 10;
@@ -54,4 +55,15 @@ export class AgentSearchQueryDto {
   @Min(1)
   @Max(MAX_SEARCH_PAGE_SIZE)
   pageSize?: number;
+}
+
+/** O agente só busca o que é trabalho dele: as aprovadas e os ajustes pedidos. */
+export const AGENT_FIX_STATUSES = [
+  IncidentFixStatus.APPROVED,
+  IncidentFixStatus.CHANGES_REQUESTED,
+] as const;
+
+export class AgentFixesQueryDto {
+  @IsIn(AGENT_FIX_STATUSES)
+  status!: (typeof AGENT_FIX_STATUSES)[number];
 }

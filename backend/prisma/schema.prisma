@@ -55,6 +55,25 @@ enum IncidentEventType {
   INCIDENT_RESTORED
 }
 
+/// O caminho de uma correção do agente: proposta, revisada pela equipe e, se
+/// aprovada, aplicada pelo agente num pull request.
+enum IncidentFixStatus {
+  /// Esperando a revisão da equipe.
+  PROPOSED
+  /// Aprovada: o agente aplica o diff, faz o commit e abre o PR.
+  APPROVED
+  /// A equipe pediu ajuste (reviewNote): o agente manda uma versão nova.
+  CHANGES_REQUESTED
+  /// A equipe descartou.
+  DISCARDED
+  /// Uma versão mais nova da correção tomou o lugar desta.
+  SUPERSEDED
+  /// O agente abriu o PR (pullRequestUrl). O merge e o deploy são da equipe.
+  PR_OPENED
+  /// O agente não conseguiu aplicar o diff ou abrir o PR (failureReason).
+  FAILED
+}
+
 enum NotificationType {
   STATUS_CHANGED
   PRIORITY_CHANGED
@@ -65,29 +84,30 @@ enum NotificationType {
 }
 
 model User {
-  id                 Int             @id @default(autoincrement())
+  id                 Int       @id @default(autoincrement())
   name               String
-  email              String          @unique
+  email              String    @unique
   password           String
-  role               UserRole        @default(CLIENT)
-  tokenVersion       Int             @default(0)
+  role               UserRole  @default(CLIENT)
+  tokenVersion       Int       @default(0)
   /// Senha temporária (criada ou redefinida pelo admin): só dá para usar o
   /// painel depois de trocá-la.
-  mustChangePassword Boolean         @default(false)
+  mustChangePassword Boolean   @default(false)
   /// Conta desativada: não entra e perde as sessões. Desativa-se em vez de
   /// apagar, porque eventos e chamados apontam para ela.
   disabledAt         DateTime?
   /// Empresa do usuário CLIENT (obrigatória para ele); nula para ADMIN.
   companyId          Int?
-  createdAt          DateTime        @default(now())
-  updatedAt          DateTime        @updatedAt
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
-  company          Company?        @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  createdIncidents Incident[]      @relation("IncidentCreatedBy")
-  deletedIncidents Incident[]      @relation("IncidentDeletedBy")
+  company          Company?          @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  createdIncidents Incident[]        @relation("IncidentCreatedBy")
+  deletedIncidents Incident[]        @relation("IncidentDeletedBy")
   incidentEvents   IncidentEvent[]
   incidentComments IncidentComment[]
   notifications    Notification[]
+  reviewedFixes    IncidentFix[]     @relation("IncidentFixReviewedBy")
 
   @@index([companyId])
 }
@@ -158,6 +178,7 @@ model Incident {
   comments          IncidentComment[]
   notifications     Notification[]
   triages           IncidentTriage[]
+  fixes             IncidentFix[]
 }
 
 model IncidentAttachment {
@@ -186,11 +207,11 @@ model IncidentLog {
 }
 
 model PreventiveAction {
-  id          Int       @id @default(autoincrement())
-  description String    @db.Text
+  id          Int      @id @default(autoincrement())
+  description String   @db.Text
   incidentId  Int?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   incident Incident? @relation(fields: [incidentId], references: [id])
 }
@@ -256,9 +277,48 @@ model IncidentTriage {
   sessionUrl        String?
   createdAt         DateTime       @default(now())
 
-  incident Incident @relation(fields: [incidentId], references: [id])
+  incident Incident      @relation(fields: [incidentId], references: [id])
+  fixes    IncidentFix[]
 
   @@unique([incidentId, cycleStartedAt])
+}
+
+/// Correção de código que o agente preparou para um chamado. Nada vai para o
+/// repositório sem a equipe aprovar: o agente manda o diff, um admin aprova
+/// (ou pede ajuste, ou descarta) e só então o agente aplica exatamente esse
+/// diff, faz o commit e abre o pull request. Só os admins veem.
+model IncidentFix {
+  id             Int               @id @default(autoincrement())
+  incidentId     Int
+  /// A triagem em que a correção veio, quando veio junto com ela.
+  triageId       Int?
+  /// O repositório no GitHub, como owner/nome.
+  repository     String
+  /// O commit sobre o qual o diff foi feito.
+  baseCommit     String?           @db.VarChar(40)
+  /// O que a correção muda e por que resolve o chamado.
+  summary        String            @db.Text
+  /// A saída do git diff, aplicada sem mudanças depois da aprovação.
+  patch          String            @db.MediumText
+  /// O que o agente rodou para validar (testes, lint) e o resultado.
+  testsRun       String?           @db.Text
+  status         IncidentFixStatus @default(PROPOSED)
+  reviewedById   Int?
+  reviewedAt     DateTime?
+  /// O comentário de quem revisou: o ajuste pedido, ou uma observação.
+  reviewNote     String?           @db.Text
+  pullRequestUrl String?
+  failureReason  String?           @db.Text
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  incident   Incident        @relation(fields: [incidentId], references: [id])
+  triage     IncidentTriage? @relation(fields: [triageId], references: [id])
+  /// Restrict: apagar um usuário não pode apagar quem aprovou uma correção.
+  reviewedBy User?           @relation("IncidentFixReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@index([incidentId, createdAt])
+  @@index([status])
 }
 
 /// Aviso no painel para um usuário cliente: a equipe mexeu num chamado da

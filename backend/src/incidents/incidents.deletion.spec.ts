@@ -96,6 +96,7 @@ describe('IncidentsService deletion', () => {
     events: [{ id: 1, type: IncidentEventType.INCIDENT_CREATED, ...byClient }],
     comments: [],
     triages: [],
+    fixes: [],
     ...overrides,
   });
 

@@ -22,6 +22,7 @@ describe('TeamAlertsService', () => {
     enabled: boolean;
     sendNewIncidents: jest.Mock;
     sendAgentTriage: jest.Mock;
+    sendAgentFix: jest.Mock;
   };
   let service: TeamAlertsService;
 
@@ -31,6 +32,7 @@ describe('TeamAlertsService', () => {
       enabled: true,
       sendNewIncidents: jest.fn().mockResolvedValue(undefined),
       sendAgentTriage: jest.fn().mockResolvedValue(undefined),
+      sendAgentFix: jest.fn().mockResolvedValue(undefined),
     };
     service = new TeamAlertsService(channel);
   });
@@ -129,6 +131,7 @@ describe('TeamAlertsService', () => {
       nextSteps: null,
       questions: null,
       hasDraftReply: false,
+      fixRepository: null,
     };
 
     it('sends each triage right away', () => {
@@ -154,6 +157,45 @@ describe('TeamAlertsService', () => {
 
       expect(error).toHaveBeenCalledWith(
         'Triagem do chamado #42 não enviada',
+        expect.any(String),
+      );
+    });
+  });
+
+  describe('agentFix', () => {
+    const fix = {
+      event: 'PR_OPENED' as const,
+      incidentId: 42,
+      title: 'Nota rejeitada',
+      repository: 'acme/notas',
+      summary: 'Troca o CFOP',
+      pullRequestUrl: 'https://github.com/acme/notas/pull/7',
+      failureReason: null,
+    };
+
+    it('sends each fix event right away', () => {
+      service.agentFix(fix);
+
+      expect(channel.sendAgentFix).toHaveBeenCalledWith(fix);
+    });
+
+    it('sends nothing while the channel is off', () => {
+      channel.enabled = false;
+
+      service.agentFix(fix);
+
+      expect(channel.sendAgentFix).not.toHaveBeenCalled();
+    });
+
+    it('only logs a failed delivery', async () => {
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+      channel.sendAgentFix.mockRejectedValueOnce(new Error('fora do ar'));
+
+      expect(() => service.agentFix(fix)).not.toThrow();
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(error).toHaveBeenCalledWith(
+        'Aviso da correção do chamado #42 não enviado',
         expect.any(String),
       );
     });

@@ -39,6 +39,7 @@ describe('IncidentsController authorization', () => {
     createPreventiveAction: jest.fn().mockResolvedValue({ id: 1 }),
     deleteIncident: jest.fn().mockResolvedValue({ message: 'ok' }),
     restoreIncident: jest.fn().mockResolvedValue({ id: 1 }),
+    reviewFix: jest.fn().mockResolvedValue({ id: 1 }),
   };
 
   // Gerada em tempo de execução: nada parecido com credencial fica no código.
@@ -238,6 +239,17 @@ describe('IncidentsController authorization', () => {
         send: (token?: string) =>
           withToken(http().post('/incidents/1/restore'), token),
         handler: () => incidentsService.restoreIncident,
+      },
+      {
+        name: 'POST /incidents/:id/fixes/:fixId/review',
+        send: (token?: string) =>
+          withToken(
+            http()
+              .post('/incidents/1/fixes/5/review')
+              .send({ decision: 'DISCARD' }),
+            token,
+          ),
+        handler: () => incidentsService.reviewFix,
       },
     ];
 

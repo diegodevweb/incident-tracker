@@ -1,6 +1,11 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import {
   AttachmentCategory,
+  IncidentFixStatus,
   IncidentLevel,
   IncidentSource,
   IncidentStatus,
@@ -14,6 +19,8 @@ import type { IncidentsService } from '../incidents/incidents.service';
 import type { AgentConfig } from './agent.config';
 import { AgentService } from './agent.service';
 import { CreateTriageDto } from './dto/create-triage.dto';
+import { ProposedFixDto } from './dto/proposed-fix.dto';
+import { FixResultDto } from './dto/fix-result.dto';
 
 // Segunda-feira, 14h em Brasília (UTC-3): dentro do expediente do SLA.
 const NOW = new Date('2026-12-14T17:00:00.000Z');
@@ -44,13 +51,56 @@ const waitingIncident = (
   ...overrides,
 });
 
+const PATCH =
+  'diff --git a/src/cfop.ts b/src/cfop.ts\n--- a/src/cfop.ts\n+++ b/src/cfop.ts\n@@ -1 +1 @@\n-5101\n+5102\n';
+
+const fixRow = (overrides: Record<string, unknown> = {}) => ({
+  id: 5,
+  incidentId: 9,
+  triageId: 1,
+  repository: 'acme/notas',
+  baseCommit: 'abc1234',
+  summary: 'Troca o CFOP padrão para 5102.',
+  patch: PATCH,
+  testsRun: 'npm test: 120 ok',
+  status: IncidentFixStatus.PROPOSED,
+  reviewedById: null,
+  reviewedAt: null,
+  reviewNote: null,
+  pullRequestUrl: null,
+  failureReason: null,
+  createdAt: NOW,
+  updatedAt: NOW,
+  reviewedBy: null,
+  incident: { title: 'Nota rejeitada', deletedAt: null },
+  ...overrides,
+});
+
+const fixBody = (overrides: Partial<ProposedFixDto> = {}): ProposedFixDto =>
+  Object.assign(new ProposedFixDto(), {
+    repository: 'acme/notas',
+    baseCommit: 'abc1234',
+    summary: 'Troca o CFOP padrão para 5102.',
+    patch: PATCH,
+    testsRun: 'npm test: 120 ok',
+    ...overrides,
+  });
+
 describe('AgentService', () => {
   let prisma: {
     incident: { findMany: jest.Mock; findUnique: jest.Mock; count: jest.Mock };
     incidentTriage: { create: jest.Mock };
+    incidentFix: {
+      findUnique: jest.Mock;
+      findMany: jest.Mock;
+      count: jest.Mock;
+      updateMany: jest.Mock;
+      create: jest.Mock;
+    };
+    $transaction: jest.Mock;
   };
   let storage: { getDownloadUrl: jest.Mock };
-  let teamAlerts: { agentTriage: jest.Mock };
+  let teamAlerts: { agentTriage: jest.Mock; agentFix: jest.Mock };
   let config: { includeWebhook: boolean };
   let service: AgentService;
 
@@ -63,7 +113,19 @@ describe('AgentService', () => {
         count: jest.fn().mockResolvedValue(0),
       },
       incidentTriage: { create: jest.fn() },
+      incidentFix: {
+        findUnique: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        create: jest.fn(),
+      },
+      $transaction: jest.fn(),
     };
+    // A transação roda com o mesmo mock: o que importa é a ordem das escritas.
+    prisma.$transaction.mockImplementation(
+      (write: (tx: typeof prisma) => Promise<unknown>) => write(prisma),
+    );
     storage = {
       getDownloadUrl: jest
         .fn()
@@ -71,7 +133,7 @@ describe('AgentService', () => {
           Promise.resolve(`https://storage.exemplo.com/${key}?assinado`),
         ),
     };
-    teamAlerts = { agentTriage: jest.fn() };
+    teamAlerts = { agentTriage: jest.fn(), agentFix: jest.fn() };
     config = { includeWebhook: false };
     service = new AgentService(
       prisma as unknown as PrismaService,
@@ -215,6 +277,7 @@ describe('AgentService', () => {
         },
       ],
       triages: [],
+      fixes: [],
       ...overrides,
     });
 
@@ -321,8 +384,19 @@ describe('AgentService', () => {
 
     beforeEach(() => {
       prisma.incidentTriage.create.mockImplementation(
-        ({ data }: { data: Record<string, unknown> }) =>
-          Promise.resolve({ id: 1, createdAt: NOW, ...data }),
+        ({
+          data: { fixes, ...data },
+        }: {
+          data: { fixes?: { create: Record<string, unknown> } };
+        }) =>
+          Promise.resolve({
+            id: 1,
+            createdAt: NOW,
+            ...data,
+            fixes: fixes
+              ? [fixRow({ ...fixes.create, id: 7, incident: undefined })]
+              : [],
+          }),
       );
     });
 
@@ -366,7 +440,50 @@ describe('AgentService', () => {
         nextSteps: null,
         questions: 'O cliente mudou o cadastro do produto?',
         hasDraftReply: true,
+        fixRepository: null,
       });
+      expect(triage.fix).toBeNull();
+      expect(prisma.incidentFix.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('saves the proposed fix with the triage, waiting for the team', async () => {
+      prisma.incident.findUnique.mockResolvedValue(incidentRow());
+
+      const triage = await service.createTriage(9, body({ fix: fixBody() }));
+
+      expect(createdData().fixes).toEqual({
+        create: {
+          incidentId: 9,
+          repository: 'acme/notas',
+          baseCommit: 'abc1234',
+          summary: 'Troca o CFOP padrão para 5102.',
+          patch: PATCH,
+          testsRun: 'npm test: 120 ok',
+        },
+      });
+      expect(triage.fix).toMatchObject({
+        id: 7,
+        status: IncidentFixStatus.PROPOSED,
+        patch: PATCH,
+      });
+      // As que ainda esperavam no chamado saem de cena; a nova fica.
+      expect(prisma.incidentFix.updateMany).toHaveBeenCalledWith({
+        where: {
+          incidentId: 9,
+          id: { not: 7 },
+          status: {
+            in: [
+              IncidentFixStatus.PROPOSED,
+              IncidentFixStatus.CHANGES_REQUESTED,
+              IncidentFixStatus.FAILED,
+            ],
+          },
+        },
+        data: { status: IncidentFixStatus.SUPERSEDED },
+      });
+      expect(teamAlerts.agentTriage).toHaveBeenCalledWith(
+        expect.objectContaining({ fixRepository: 'acme/notas' }),
+      );
     });
 
     it('treats the current criticality as no suggestion', async () => {
@@ -415,6 +532,271 @@ describe('AgentService', () => {
         NotFoundException,
       );
       expect(prisma.incidentTriage.create).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('AgentService fixes', () => {
+  let prisma: {
+    incidentFix: {
+      findUnique: jest.Mock;
+      findMany: jest.Mock;
+      count: jest.Mock;
+      updateMany: jest.Mock;
+      create: jest.Mock;
+    };
+    $transaction: jest.Mock;
+  };
+  let teamAlerts: { agentTriage: jest.Mock; agentFix: jest.Mock };
+  let service: AgentService;
+
+  beforeEach(() => {
+    prisma = {
+      incidentFix: {
+        findUnique: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        create: jest.fn(),
+      },
+      $transaction: jest.fn(),
+    };
+    prisma.$transaction.mockImplementation(
+      (write: (tx: typeof prisma) => Promise<unknown>) => write(prisma),
+    );
+    teamAlerts = { agentTriage: jest.fn(), agentFix: jest.fn() };
+    service = new AgentService(
+      prisma as unknown as PrismaService,
+      {} as StorageService,
+      teamAlerts as unknown as TeamAlertsService,
+      {} as IncidentsService,
+      { includeWebhook: false } as unknown as AgentConfig,
+    );
+  });
+
+  describe('listFixes', () => {
+    it('lists only the asked status, oldest first, without deleted tickets', async () => {
+      prisma.incidentFix.findMany.mockResolvedValue([
+        fixRow({
+          status: IncidentFixStatus.APPROVED,
+          reviewedBy: { name: 'Ana Admin' },
+          reviewNote: 'Pode abrir o PR',
+        }),
+      ]);
+      prisma.incidentFix.count.mockResolvedValue(12);
+
+      const result = await service.listFixes({
+        status: IncidentFixStatus.APPROVED,
+      });
+
+      const [[args]] = prisma.incidentFix.findMany.mock.calls as [
+        [{ where: unknown; orderBy: unknown; take: number }],
+      ];
+      expect(args.where).toEqual({
+        status: IncidentFixStatus.APPROVED,
+        incident: { deletedAt: null },
+      });
+      expect(args.orderBy).toEqual([{ updatedAt: 'asc' }, { id: 'asc' }]);
+      expect(args.take).toBe(10);
+      expect(result.total).toBe(12);
+      expect(result.items).toEqual([
+        expect.objectContaining({
+          id: 5,
+          incidentId: 9,
+          incidentTitle: 'Nota rejeitada',
+          patch: PATCH,
+          reviewedByName: 'Ana Admin',
+          reviewNote: 'Pode abrir o PR',
+        }),
+      ]);
+      expect(result.items[0]).not.toHaveProperty('incident');
+    });
+  });
+
+  describe('reviseFix', () => {
+    beforeEach(() => {
+      prisma.incidentFix.create.mockImplementation(
+        ({ data }: { data: Record<string, unknown> }) =>
+          Promise.resolve(fixRow({ ...data, id: 6, incident: undefined })),
+      );
+    });
+
+    it('replaces the fix that asked for changes with a new version', async () => {
+      prisma.incidentFix.findUnique.mockResolvedValue(
+        fixRow({
+          status: IncidentFixStatus.CHANGES_REQUESTED,
+          reviewNote: 'Cubra também o CFOP 6102',
+        }),
+      );
+
+      const fix = await service.reviseFix(
+        5,
+        fixBody({ summary: 'Agora com o 6102.' }),
+      );
+
+      expect(prisma.incidentFix.updateMany).toHaveBeenCalledWith({
+        where: { id: 5, status: IncidentFixStatus.CHANGES_REQUESTED },
+        data: { status: IncidentFixStatus.SUPERSEDED },
+      });
+      expect(prisma.incidentFix.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            incidentId: 9,
+            triageId: 1,
+            repository: 'acme/notas',
+            baseCommit: 'abc1234',
+            summary: 'Agora com o 6102.',
+            patch: PATCH,
+            testsRun: 'npm test: 120 ok',
+          },
+        }),
+      );
+      expect(fix).toMatchObject({ id: 6, status: IncidentFixStatus.PROPOSED });
+      expect(teamAlerts.agentFix).toHaveBeenCalledWith({
+        event: 'PROPOSED',
+        incidentId: 9,
+        title: 'Nota rejeitada',
+        repository: 'acme/notas',
+        summary: 'Agora com o 6102.',
+        pullRequestUrl: null,
+        failureReason: null,
+      });
+    });
+
+    it('answers 409 when the team no longer waits for changes', async () => {
+      prisma.incidentFix.findUnique.mockResolvedValue(
+        fixRow({ status: IncidentFixStatus.DISCARDED }),
+      );
+      prisma.incidentFix.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.reviseFix(5, fixBody())).rejects.toThrow(
+        ConflictException,
+      );
+      expect(prisma.incidentFix.create).not.toHaveBeenCalled();
+      expect(teamAlerts.agentFix).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['missing', null],
+      [
+        'of a deleted ticket',
+        fixRow({ incident: { title: 'x', deletedAt: NOW } }),
+      ],
+    ])('answers 404 for a %s fix', async (_, row) => {
+      prisma.incidentFix.findUnique.mockResolvedValue(row);
+
+      await expect(service.reviseFix(5, fixBody())).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(prisma.incidentFix.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('recordFixResult', () => {
+    const result = (overrides: Partial<FixResultDto>) =>
+      Object.assign(new FixResultDto(), overrides);
+
+    beforeEach(() => {
+      prisma.incidentFix.findUnique.mockResolvedValue(
+        fixRow({ status: IncidentFixStatus.APPROVED }),
+      );
+    });
+
+    it('records the pull request of an approved fix and tells the team', async () => {
+      const fix = await service.recordFixResult(
+        5,
+        result({
+          outcome: 'PR_OPENED',
+          pullRequestUrl: 'https://github.com/Acme/Notas/pull/42',
+        }),
+      );
+
+      expect(prisma.incidentFix.updateMany).toHaveBeenCalledWith({
+        where: { id: 5, status: IncidentFixStatus.APPROVED },
+        data: {
+          status: IncidentFixStatus.PR_OPENED,
+          pullRequestUrl: 'https://github.com/Acme/Notas/pull/42',
+        },
+      });
+      expect(fix).toMatchObject({
+        status: IncidentFixStatus.PR_OPENED,
+        pullRequestUrl: 'https://github.com/Acme/Notas/pull/42',
+      });
+      expect(teamAlerts.agentFix).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'PR_OPENED',
+          pullRequestUrl: 'https://github.com/Acme/Notas/pull/42',
+        }),
+      );
+    });
+
+    it('records why the pull request was not opened', async () => {
+      const fix = await service.recordFixResult(
+        5,
+        result({
+          outcome: 'FAILED',
+          failureReason: 'git apply: patch does not apply',
+        }),
+      );
+
+      expect(prisma.incidentFix.updateMany).toHaveBeenCalledWith({
+        where: { id: 5, status: IncidentFixStatus.APPROVED },
+        data: {
+          status: IncidentFixStatus.FAILED,
+          failureReason: 'git apply: patch does not apply',
+        },
+      });
+      expect(fix.failureReason).toBe('git apply: patch does not apply');
+      expect(teamAlerts.agentFix).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'FAILED' }),
+      );
+    });
+
+    it.each([
+      ['without a link', { outcome: 'PR_OPENED' as const }],
+      [
+        'with a link to another repository',
+        {
+          outcome: 'PR_OPENED' as const,
+          pullRequestUrl: 'https://github.com/outro/repo/pull/1',
+        },
+      ],
+      [
+        'with a link that is not a pull request',
+        {
+          outcome: 'PR_OPENED' as const,
+          pullRequestUrl: 'https://github.com/acme/notas/issues/1',
+        },
+      ],
+      ['failed without a reason', { outcome: 'FAILED' as const }],
+    ])('answers 400 %s', async (_, body) => {
+      await expect(service.recordFixResult(5, result(body))).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(prisma.incidentFix.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('answers 409 when the fix is not approved', async () => {
+      prisma.incidentFix.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.recordFixResult(
+          5,
+          result({
+            outcome: 'PR_OPENED',
+            pullRequestUrl: 'https://github.com/acme/notas/pull/42',
+          }),
+        ),
+      ).rejects.toThrow(ConflictException);
+      expect(teamAlerts.agentFix).not.toHaveBeenCalled();
+    });
+
+    it('answers 404 for a missing fix', async () => {
+      prisma.incidentFix.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.recordFixResult(5, result({ outcome: 'FAILED' })),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 });

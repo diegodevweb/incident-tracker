@@ -1,12 +1,13 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import {
+  IncidentFixStatus,
   IncidentSource,
   IncidentStatus,
-  IncidentTriage,
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -18,11 +19,20 @@ import {
   INCIDENT_TRIAGES_QUERY,
   toAgentTriage,
 } from '../incidents/incident-triages';
+import {
+  INCIDENT_FIXES_QUERY,
+  OPEN_FIX_STATUSES,
+  toAgentFix,
+} from '../incidents/incident-fixes';
+import type { AgentFixEvent } from '../team-alerts/agent-triage-alert';
 import { PUBLIC_COMPANY_SELECT } from '../incidents/public-selects';
 import { type ResponseSla, responseSla } from '../incidents/sla';
 import { AgentConfig } from './agent.config';
 import { CreateTriageDto } from './dto/create-triage.dto';
+import { ProposedFixDto } from './dto/proposed-fix.dto';
+import { FixResultDto } from './dto/fix-result.dto';
 import {
+  AgentFixesQueryDto,
   AgentQueueQueryDto,
   AgentSearchQueryDto,
   DEFAULT_QUEUE_LIMIT,
@@ -39,6 +49,9 @@ export const MAX_AGENT_LOGS = 20;
 // parecido; o agente abre o chamado inteiro se quiser.
 const SEARCH_DESCRIPTION_LENGTH = 1_000;
 const SEARCH_CORRECTIVE_ACTIONS_LENGTH = 2_000;
+// Correções revisadas por execução: cada uma é um PR ou uma versão nova, e a
+// próxima execução pega as que sobrarem.
+export const MAX_AGENT_FIXES = 10;
 
 const clip = (text: string | null, maxLength: number) =>
   text && text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text;
@@ -68,12 +81,32 @@ const AGENT_INCIDENT_INCLUDE = {
   },
   comments: INCIDENT_COMMENTS_QUERY,
   triages: INCIDENT_TRIAGES_QUERY,
+  fixes: INCIDENT_FIXES_QUERY,
 } satisfies Prisma.IncidentInclude;
+
+const AGENT_FIX_INCLUDE = {
+  ...INCIDENT_FIXES_QUERY.include,
+  incident: { select: { title: true, deletedAt: true } },
+} satisfies Prisma.IncidentFixInclude;
+
+const fixNotFound = (id: number) =>
+  new NotFoundException(`Correção não encontrada para o ID ${id}`);
+
+// O PR precisa ser do repositório da correção, para o link no painel não
+// apontar para outro lugar.
+const isPullRequestOf = (url: string, repository: string) => {
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+\/?$/.exec(
+    url,
+  );
+
+  return match?.[1].toLowerCase() === repository.toLowerCase();
+};
 
 /**
  * O que o agente de triagem lê e grava. Lê como a equipe lê (todas as
- * empresas, sem os excluídos) e só grava triagens: não escreve na conversa,
- * não muda status nem criticidade, e por isso nunca para o relógio do SLA.
+ * empresas, sem os excluídos) e só grava triagens e correções propostas: não
+ * escreve na conversa, não muda status nem criticidade, e por isso nunca para
+ * o relógio do SLA. Correção só vira PR depois que um admin aprova.
  */
 @Injectable()
 export class AgentService {
@@ -204,6 +237,7 @@ export class AgentService {
         createdAt: comment.createdAt,
       })),
       triages: incident.triages.map(toAgentTriage),
+      fixes: incident.fixes.map(toAgentFix),
     };
   }
 
@@ -270,7 +304,9 @@ export class AgentService {
 
   /**
    * Grava a triagem do prazo atual e avisa a equipe no Telegram. Uma por
-   * prazo: se outra execução do agente já gravou, responde 409.
+   * prazo: se outra execução do agente já gravou, responde 409. A correção,
+   * se veio, fica esperando a aprovação da equipe e toma o lugar das que
+   * ainda estavam em aberto no chamado.
    */
   async createTriage(id: number, data: CreateTriageDto) {
     const incident = await this.prisma.incident.findUnique({
@@ -297,7 +333,9 @@ export class AgentService {
         ? data.suggestedPriority
         : null;
 
-    let triage: IncidentTriage;
+    let triage: Prisma.IncidentTriageGetPayload<{
+      include: { fixes: typeof INCIDENT_FIXES_QUERY };
+    }>;
 
     try {
       triage = await this.prisma.incidentTriage.create({
@@ -313,7 +351,11 @@ export class AgentService {
           questions: emptyToNull(data.questions),
           draftReply: emptyToNull(data.draftReply),
           sessionUrl: emptyToNull(data.sessionUrl),
+          ...(data.fix
+            ? { fixes: { create: this.fixData(incident.id, data.fix) } }
+            : {}),
         },
+        include: { fixes: INCIDENT_FIXES_QUERY },
       });
     } catch (error) {
       if (
@@ -326,6 +368,12 @@ export class AgentService {
       }
 
       throw error;
+    }
+
+    const [fix] = triage.fixes;
+
+    if (fix) {
+      await this.supersedeOpenFixes(incident.id, fix.id);
     }
 
     this.teamAlerts.agentTriage({
@@ -342,8 +390,181 @@ export class AgentService {
       nextSteps: triage.nextSteps,
       questions: triage.questions,
       hasDraftReply: Boolean(triage.draftReply),
+      fixRepository: fix?.repository ?? null,
     });
 
-    return toAgentTriage(triage);
+    return { ...toAgentTriage(triage), fix: fix ? toAgentFix(fix) : null };
+  }
+
+  /**
+   * O trabalho que a equipe deixou para o agente: correções aprovadas (aplicar
+   * o diff e abrir o PR) ou com ajuste pedido (mandar uma versão nova). As que
+   * esperam há mais tempo primeiro.
+   */
+  async listFixes(query: AgentFixesQueryDto) {
+    const where: Prisma.IncidentFixWhereInput = {
+      status: query.status,
+      incident: { deletedAt: null },
+    };
+
+    const [items, total] = await Promise.all([
+      this.prisma.incidentFix.findMany({
+        where,
+        include: AGENT_FIX_INCLUDE,
+        orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+        take: MAX_AGENT_FIXES,
+      }),
+      this.prisma.incidentFix.count({ where }),
+    ]);
+
+    return {
+      total,
+      items: items.map((fix) => ({
+        ...toAgentFix(fix),
+        incidentTitle: fix.incident.title,
+      })),
+    };
+  }
+
+  /**
+   * A versão nova de uma correção em que a equipe pediu ajuste. Só vale
+   * enquanto o ajuste está pedido: se a equipe descartou nesse meio-tempo,
+   * responde 409.
+   */
+  async reviseFix(id: number, data: ProposedFixDto) {
+    const previous = await this.prisma.incidentFix.findUnique({
+      where: { id },
+      include: AGENT_FIX_INCLUDE,
+    });
+
+    if (!previous || previous.incident.deletedAt) {
+      throw fixNotFound(id);
+    }
+
+    const fix = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.incidentFix.updateMany({
+        where: { id, status: IncidentFixStatus.CHANGES_REQUESTED },
+        data: { status: IncidentFixStatus.SUPERSEDED },
+      });
+
+      if (!count) {
+        throw new ConflictException(
+          `Esta correção não espera ajuste (está ${previous.status}): não mande versão nova`,
+        );
+      }
+
+      return tx.incidentFix.create({
+        data: {
+          ...this.fixData(previous.incidentId, data),
+          triageId: previous.triageId,
+        },
+        include: INCIDENT_FIXES_QUERY.include,
+      });
+    });
+
+    this.alertFix('PROPOSED', fix, previous.incident.title);
+
+    return toAgentFix(fix);
+  }
+
+  /**
+   * O que aconteceu com uma correção aprovada: o PR aberto (o merge e o
+   * deploy são da equipe) ou por que o agente não conseguiu.
+   */
+  async recordFixResult(id: number, data: FixResultDto) {
+    const fix = await this.prisma.incidentFix.findUnique({
+      where: { id },
+      include: AGENT_FIX_INCLUDE,
+    });
+
+    if (!fix) {
+      throw fixNotFound(id);
+    }
+
+    const pullRequestUrl = emptyToNull(data.pullRequestUrl);
+    const failureReason = emptyToNull(data.failureReason);
+
+    if (data.outcome === 'PR_OPENED') {
+      if (!pullRequestUrl || !isPullRequestOf(pullRequestUrl, fix.repository)) {
+        throw new BadRequestException(
+          `pullRequestUrl precisa ser o link do PR em https://github.com/${fix.repository}/pull/...`,
+        );
+      }
+    } else if (!failureReason) {
+      throw new BadRequestException(
+        'failureReason é obrigatório quando o PR não foi aberto',
+      );
+    }
+
+    const { count } = await this.prisma.incidentFix.updateMany({
+      where: { id, status: IncidentFixStatus.APPROVED },
+      data:
+        data.outcome === 'PR_OPENED'
+          ? { status: IncidentFixStatus.PR_OPENED, pullRequestUrl }
+          : { status: IncidentFixStatus.FAILED, failureReason },
+    });
+
+    if (!count) {
+      throw new ConflictException(
+        `Esta correção não está aprovada (está ${fix.status}): nada a registrar`,
+      );
+    }
+
+    const recorded = {
+      ...fix,
+      status: data.outcome,
+      ...(data.outcome === 'PR_OPENED'
+        ? { pullRequestUrl }
+        : { failureReason }),
+    };
+
+    this.alertFix(data.outcome, recorded, fix.incident.title);
+
+    return toAgentFix(recorded);
+  }
+
+  private fixData(incidentId: number, fix: ProposedFixDto) {
+    return {
+      incidentId,
+      repository: fix.repository,
+      baseCommit: fix.baseCommit || null,
+      summary: fix.summary,
+      patch: fix.patch,
+      testsRun: emptyToNull(fix.testsRun),
+    };
+  }
+
+  /** Uma correção nova toma o lugar das que ainda esperavam no chamado. */
+  private supersedeOpenFixes(incidentId: number, keepId: number) {
+    return this.prisma.incidentFix.updateMany({
+      where: {
+        incidentId,
+        id: { not: keepId },
+        status: { in: OPEN_FIX_STATUSES },
+      },
+      data: { status: IncidentFixStatus.SUPERSEDED },
+    });
+  }
+
+  private alertFix(
+    event: AgentFixEvent,
+    fix: {
+      incidentId: number;
+      repository: string;
+      summary: string;
+      pullRequestUrl: string | null;
+      failureReason: string | null;
+    },
+    title: string,
+  ) {
+    this.teamAlerts.agentFix({
+      event,
+      incidentId: fix.incidentId,
+      title,
+      repository: fix.repository,
+      summary: fix.summary,
+      pullRequestUrl: fix.pullRequestUrl,
+      failureReason: fix.failureReason,
+    });
   }
 }
