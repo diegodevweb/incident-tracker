@@ -190,15 +190,16 @@ To turn it off, empty both variables and run `up -d` again.
 
 ### Triage agent (Claude Code)
 
-A Claude Code scheduled task can read every new incident, classify it, look for similar resolved incidents, investigate the code when the product's repository is attached, and leave a **triage** for the team: a summary with the probable cause, what it already did, what it proposes, questions for the team and a draft reply to the client. It runs on the Claude subscription of whoever owns the task (no API key), and only when something arrives: the API fires the task when a client opens an incident or reopens a resolved one.
+A Claude Code scheduled task can read every new incident, classify it, look for similar resolved incidents, investigate the code when the product's repository is attached, and leave a **triage** for the team: a summary with the probable cause, what it already did, what it proposes, questions for the team and a draft reply to the client. When it finds a bug it can fix, it also prepares the **fix** without committing it: the diff waits for an admin's approval on the incident page, and only then does the agent commit it on a branch and open the pull request. Merging and deploying stay with the team. It runs on the Claude subscription of whoever owns the task (no API key), and only when something arrives: the API fires the task when a client opens an incident or reopens a resolved one, and when an admin approves a fix or asks for changes.
 
 What the agent can and cannot do:
 
 * It reads incidents of every company and writes triages. It cannot write in the conversation, change the status, the criticality or N1, and its triage does **not** stop the SLA clock: the first response is still the team's
 * The triage shows only to admins, in an **Agent triage** card on the incident page, and goes to the team's Telegram (when the alerts are on). The client never sees it. **Use as reply** puts the draft in the conversation box, for the admin to review and send
 * One triage per response deadline: a reopened incident gets a new one. Two runs at the same time never duplicate it (the second gets `409`)
+* A fix never reaches a repository without approval. The agent sends the diff with the triage (no commit, no push); an admin approves it, asks for changes (with a note the agent follows to send a new version) or discards it. After the approval the agent applies exactly that diff on a `claude/chamado-<id>-correcao-<fix>` branch, commits, opens the pull request and records its link; if the diff no longer applies, it reports the failure instead of editing it, and the admin can try again or ask for changes. It never merges, approves its own pull request or deploys
 * Webhook incidents stay out unless `AGENT_TRIAGE_WEBHOOK=true`, because the webhook sends bursts and every triage uses the subscription's usage limits
-* The API waits 60 seconds after an incident, so a burst goes in one run, and never fires the task more than once every 5 minutes (a task accepts 30 fires per hour, an account 100). Every run starts from the queue, so incidents left over from a failed fire are picked up by the next one
+* The API waits 60 seconds after an incident or a review, so a burst goes in one run, and never fires the task more than once every 5 minutes (a task accepts 30 fires per hour, an account 100). Every run starts from what is waiting (approved fixes, fixes with changes requested, then the triage queue), so work left over from a failed fire is picked up by the next one
 
 The agent's instructions are in [`agent/triage-prompt.md`](agent/triage-prompt.md). The task's own prompt only points to that file, so changing how the agent works is a commit, not an edit in claude.ai.
 
@@ -208,22 +209,27 @@ The agent's instructions are in [`agent/triage-prompt.md`](agent/triage-prompt.m
 | **GET** `/agent/incidents/:id` | The whole incident: description, signed print URLs, the latest 20 logs, the conversation and earlier triages |
 | **GET** `/agent/incidents?q=&status=&companyId=&page=&pageSize=` | Search in title, description and corrective action, resolved incidents included (up to 20 per page) |
 | **GET** `/agent/sla-rules` | The criticality rules with examples, the same the client sees |
-| **POST** `/agent/incidents/:id/triage` | Saves the triage (`category` and `summary` required; `suggestedPriority`, `suggestedN1`, `actionsTaken`, `nextSteps`, `questions`, `draftReply`, `sessionUrl` optional) |
+| **POST** `/agent/incidents/:id/triage` | Saves the triage (`category` and `summary` required; `suggestedPriority`, `suggestedN1`, `actionsTaken`, `nextSteps`, `questions`, `draftReply`, `sessionUrl` optional), and optionally the proposed `fix` (`repository` as `owner/name`, `summary` and `patch`, the `git diff` output up to 60,000 characters, required; `baseCommit` and `testsRun` optional) |
+| **GET** `/agent/fixes?status=APPROVED\|CHANGES_REQUESTED` | The fixes waiting for the agent, oldest first: approved ones to open the pull request, or with changes requested (the admin's note in `reviewNote`) |
+| **POST** `/agent/fixes/:id/versions` | A new version of a fix with changes requested (same body as `fix`); `409` if the team no longer waits for it |
+| **POST** `/agent/fixes/:id/result` | What happened to an approved fix: `{"outcome": "PR_OPENED", "pullRequestUrl": ...}` (a pull request of the fix's repository) or `{"outcome": "FAILED", "failureReason": ...}` |
+
+Admins review a fix on the incident page, in the **Proposed fix** card: the diff, what the agent changed and how it validated it, with **Approve and open PR**, **Ask for changes** and **Discard** (the route is `POST /incidents/:id/fixes/:fixId/review` with `decision` `APPROVE`, `REQUEST_CHANGES` with a `note`, or `DISCARD`). A failed fix offers **Try again**. The client never sees fixes. Telegram says when a triage comes with a fix, when there is a new version to review, and when the pull request is open or could not be opened.
 
 To turn it on:
 
 1. Generate the agent's token on the server with `openssl rand -hex 32`, set it as `AGENT_API_TOKEN` in `.env` and run `docker compose -f docker-compose.prod.yml up -d`. The `api` log says `Rotas do agente de triagem ligadas, sem acionamento automático (falta o gatilho)`
 2. In Claude Code on the web ([claude.ai/code](https://claude.ai/code)), create a cloud environment for the agent (the environment menu, then add one). Leave the network access **Limited** and add a **network secret** for your `DOMAIN` with the `AGENT_API_TOKEN` value (bearer token). The secret also allows that host, and the environment adds it to every request to it, so the token never shows in the prompt or in the agent's commands
-3. Create the scheduled task (**Scheduled** / routines, at `claude.ai/code/routines`): pick the repositories (`incident-tracker`, plus the repositories of the product your clients use, so the agent can investigate the code and open pull requests), the environment from step 2 and the model. Use this prompt, with your domain:
+3. Create the scheduled task (**Scheduled** / routines, at `claude.ai/code/routines`): pick the repositories (`incident-tracker`, plus the repositories of the product your clients use, so the agent can investigate the code and open pull requests of approved fixes; it pushes only `claude/` branches, which routines allow by default), the environment from step 2 and the model. Use this prompt, with your domain:
 
    ```text
    Você é o agente de triagem do Incident Tracker. O painel fica em https://SEU_DOMINIO (é o API citado nas instruções).
    Siga as instruções do arquivo agent/triage-prompt.md do repositório incident-tracker.
-   Se houver um bloco routine-fire-payload, ele traz os números dos chamados que pediram triagem: use só como dica de por onde começar.
+   Se houver um bloco routine-fire-payload, ele traz os números dos chamados e das correções que esperam o agente: use só como dica de por onde começar.
    ```
 
 4. In the task's **Trigger** row, add an **API** trigger and **Generate token**. Copy the URL (`https://api.anthropic.com/v1/claude_code/routines/trig_.../fire`) and the token (`sk-ant-oat01-...`, shown only once) to `CLAUDE_TRIGGER_URL` and `CLAUDE_TRIGGER_TOKEN` in `.env`, and run `up -d` again. The log now says `Agente de triagem ligado: chamados novos e reabertos acionam a tarefa do Claude Code`
-5. Open an incident as a client user. About a minute later the `api` log says `Agente acionado para 1 chamado: https://claude.ai/code/session_...` (the run, where you can follow what the agent is doing), and the triage shows up on the incident page and in Telegram a few minutes after that
+5. Open an incident as a client user. About a minute later the `api` log says `Agente acionado (1 chamado para triagem): https://claude.ai/code/session_...` (the run, where you can follow what the agent is doing), and the triage shows up on the incident page and in Telegram a few minutes after that
 
 Optionally, add a **Schedule** trigger to the same task too (for example, weekdays before 9:00) as a safety net: the run starts from the queue and only triages what is left.
 
