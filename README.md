@@ -188,6 +188,47 @@ To turn it on (no phone number is involved: the bot talks to the chat you start 
 
 To turn it off, empty both variables and run `up -d` again.
 
+### Triage agent (Claude Code)
+
+A Claude Code scheduled task can read every new incident, classify it, look for similar resolved incidents, investigate the code when the product's repository is attached, and leave a **triage** for the team: a summary with the probable cause, what it already did, what it proposes, questions for the team and a draft reply to the client. It runs on the Claude subscription of whoever owns the task (no API key), and only when something arrives: the API fires the task when a client opens an incident or reopens a resolved one.
+
+What the agent can and cannot do:
+
+* It reads incidents of every company and writes triages. It cannot write in the conversation, change the status, the criticality or N1, and its triage does **not** stop the SLA clock: the first response is still the team's
+* The triage shows only to admins, in an **Agent triage** card on the incident page, and goes to the team's Telegram (when the alerts are on). The client never sees it. **Use as reply** puts the draft in the conversation box, for the admin to review and send
+* One triage per response deadline: a reopened incident gets a new one. Two runs at the same time never duplicate it (the second gets `409`)
+* Webhook incidents stay out unless `AGENT_TRIAGE_WEBHOOK=true`, because the webhook sends bursts and every triage uses the subscription's usage limits
+* The API waits 60 seconds after an incident, so a burst goes in one run, and never fires the task more than once every 5 minutes (a task accepts 30 fires per hour, an account 100). Every run starts from the queue, so incidents left over from a failed fire are picked up by the next one
+
+The agent's instructions are in [`agent/triage-prompt.md`](agent/triage-prompt.md). The task's own prompt only points to that file, so changing how the agent works is a commit, not an edit in claude.ai.
+
+| Route (header `Authorization: Bearer <AGENT_API_TOKEN>`) | What it does |
+| --- | --- |
+| **GET** `/agent/queue?limit=10` | Incidents waiting for the team's response and without a triage for the current deadline, the closest deadline first |
+| **GET** `/agent/incidents/:id` | The whole incident: description, signed print URLs, the latest 20 logs, the conversation and earlier triages |
+| **GET** `/agent/incidents?q=&status=&companyId=&page=&pageSize=` | Search in title, description and corrective action, resolved incidents included (up to 20 per page) |
+| **GET** `/agent/sla-rules` | The criticality rules with examples, the same the client sees |
+| **POST** `/agent/incidents/:id/triage` | Saves the triage (`category` and `summary` required; `suggestedPriority`, `suggestedN1`, `actionsTaken`, `nextSteps`, `questions`, `draftReply`, `sessionUrl` optional) |
+
+To turn it on:
+
+1. Generate the agent's token on the server with `openssl rand -hex 32`, set it as `AGENT_API_TOKEN` in `.env` and run `docker compose -f docker-compose.prod.yml up -d`. The `api` log says `Rotas do agente de triagem ligadas, sem acionamento automático (falta o gatilho)`
+2. In Claude Code on the web ([claude.ai/code](https://claude.ai/code)), create a cloud environment for the agent (the environment menu, then add one). Leave the network access **Limited** and add a **network secret** for your `DOMAIN` with the `AGENT_API_TOKEN` value (bearer token). The secret also allows that host, and the environment adds it to every request to it, so the token never shows in the prompt or in the agent's commands
+3. Create the scheduled task (**Scheduled** / routines, at `claude.ai/code/routines`): pick the repositories (`incident-tracker`, plus the repositories of the product your clients use, so the agent can investigate the code and open pull requests), the environment from step 2 and the model. Use this prompt, with your domain:
+
+   ```text
+   Você é o agente de triagem do Incident Tracker. O painel fica em https://SEU_DOMINIO (é o API citado nas instruções).
+   Siga as instruções do arquivo agent/triage-prompt.md do repositório incident-tracker.
+   Se houver um bloco routine-fire-payload, ele traz os números dos chamados que pediram triagem: use só como dica de por onde começar.
+   ```
+
+4. In the task's **Trigger** row, add an **API** trigger and **Generate token**. Copy the URL (`https://api.anthropic.com/v1/claude_code/routines/trig_.../fire`) and the token (`sk-ant-oat01-...`, shown only once) to `CLAUDE_TRIGGER_URL` and `CLAUDE_TRIGGER_TOKEN` in `.env`, and run `up -d` again. The log now says `Agente de triagem ligado: chamados novos e reabertos acionam a tarefa do Claude Code`
+5. Open an incident as a client user. About a minute later the `api` log says `Agente acionado para 1 chamado: https://claude.ai/code/session_...` (the run, where you can follow what the agent is doing), and the triage shows up on the incident page and in Telegram a few minutes after that
+
+Optionally, add a **Schedule** trigger to the same task too (for example, weekdays before 9:00) as a safety net: the run starts from the queue and only triages what is left.
+
+To rotate the agent's token, change `AGENT_API_TOKEN` and the environment's network secret. Generating a new trigger token in claude.ai revokes the old one, so update `CLAUDE_TRIGGER_TOKEN` too. To turn the agent off, empty the variables (or pause the task) and run `up -d`.
+
 ### Creating admins
 
 The development seed never runs with `NODE_ENV=production`, so a new production database has no users at all, and the **Admins** page needs an admin to sign in first. The first admin is created with a command that talks straight to the database (`DATABASE_URL` is required) and runs from the built code. After that, admins are usually added on the **Admins** page, but the command keeps working:
@@ -263,10 +304,10 @@ Production runs on a single server with Docker Compose (`docker-compose.prod.yml
 ```
 Internet ──► Caddy (HTTPS, ports 80/443) ──► web (Next.js panel) ──► api (NestJS) ──► MySQL
                          │                                              │
-                         └── only the 3 webhook routes ────────────────►┘      └──► S3-compatible storage
+                         └── only the 3 webhook routes and /agent/* ────►┘      └──► S3-compatible storage
 ```
 
-* Caddy is the only service with published ports. It gets the certificate for `DOMAIN` automatically and sends just `POST /incidents/error-logs`, `GET /incidents/error-logs` and `GET /incidents/error-log/:id` to the API (they are authenticated by webhook keys); everything else goes to the panel, which talks to the API over the internal network. Caddy also overwrites `X-Real-IP`, which the login rate limit depends on
+* Caddy is the only service with published ports. It gets the certificate for `DOMAIN` automatically and sends just `POST /incidents/error-logs`, `GET /incidents/error-logs` and `GET /incidents/error-log/:id` to the API (they are authenticated by webhook keys), plus the triage agent's `/agent/*` routes (authenticated by `AGENT_API_TOKEN`, and `401` while it is not set); everything else goes to the panel, which talks to the API over the internal network. Caddy also overwrites `X-Real-IP`, which the login rate limit depends on
 * MySQL sits on a network without internet access. The API and the panel run as an unprivileged user, with a read-only root filesystem and no extra capabilities
 * The migrations (`prisma migrate deploy`) run by themselves, in a one-off container, before the API starts
 * Files go to an S3-compatible bucket you create beforehand (Cloudflare R2 in production); the API does not run a storage server of its own
@@ -331,7 +372,7 @@ It asks for the password in the terminal (see [Creating admins](#creating-admins
 * The certificate is valid and `http://` redirects to `https://`
 * You can sign in, open an incident with a PNG attachment and see the attachment
 * The webhook answers `201` with a company key and `401` without it
-* `https://<your domain>/health` shows the panel's "not found" page: the API itself is not reachable from the internet, only the three webhook routes are
+* `https://<your domain>/health` shows the panel's "not found" page: the API itself is not reachable from the internet, only the three webhook routes and the `/agent/*` routes are
 
 **8. Turn on automatic deploys**
 
