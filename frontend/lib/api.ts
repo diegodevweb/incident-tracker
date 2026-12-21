@@ -1,5 +1,7 @@
 import type {
   AccountProfile,
+  AgentFix,
+  AgentFixDecision,
   AgentTriage,
   AuthSession,
   Company,
@@ -44,6 +46,7 @@ type BackendIncident = {
   canDelete?: boolean;
   // Só o detalhe, e só para admin.
   agentTriages?: AgentTriage[];
+  agentFixes?: AgentFix[];
   // A listagem não traz anexos nem logs; só o detalhe.
   attachments?: {
     id: number;
@@ -177,6 +180,7 @@ function mapIncident(incident: BackendIncident): Incident {
     deletionReason: incident.deletionReason ?? null,
     canDelete: incident.canDelete ?? false,
     agentTriages: incident.agentTriages ?? [],
+    agentFixes: incident.agentFixes ?? [],
   };
 }
 
@@ -339,6 +343,27 @@ export async function addIncidentComment(id: number, message: string) {
     method: "POST",
     body: JSON.stringify({ message }),
   });
+
+  return mapIncident(data);
+}
+
+/**
+ * A revisão da correção do agente. Aprovar manda o agente aplicar o diff e
+ * abrir o PR; pedir ajuste exige a nota, que é o que ele vai seguir.
+ */
+export async function reviewIncidentFix(
+  id: number,
+  fixId: number,
+  decision: AgentFixDecision,
+  note?: string,
+) {
+  const data = await apiFetch<BackendIncident>(
+    `/incidents/${id}/fixes/${fixId}/review`,
+    {
+      method: "POST",
+      body: JSON.stringify(note ? { decision, note } : { decision }),
+    },
+  );
 
   return mapIncident(data);
 }

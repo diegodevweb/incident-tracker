@@ -10,6 +10,7 @@ import { announceNotificationsChanged } from "@/lib/notifications";
 import { getInitials } from "@/lib/session";
 import type { Incident } from "@/lib/types";
 import { IncidentAgentTriage } from "./incident-agent-triage";
+import { IncidentAgentFix } from "./incident-agent-fix";
 import { IncidentAttachments } from "./incident-attachments";
 import {
   CONVERSATION_CARD_ID,
@@ -175,11 +176,18 @@ export function IncidentDetailsPageClient({ id }: { id: number }) {
             />
 
             {activeRole === "ADMIN" ? (
-              <IncidentAgentTriage
-                incident={incident}
-                readOnly={deleted}
-                onUseDraft={handleUseDraft}
-              />
+              <>
+                <IncidentAgentTriage
+                  incident={incident}
+                  readOnly={deleted}
+                  onUseDraft={handleUseDraft}
+                />
+                <IncidentAgentFix
+                  incident={incident}
+                  readOnly={deleted}
+                  onUpdated={setIncident}
+                />
+              </>
             ) : null}
 
             <IncidentConversation

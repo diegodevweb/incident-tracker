@@ -85,6 +85,46 @@ export type AgentTriage = {
   createdAt: string;
 };
 
+/** O caminho de uma correção do agente, da proposta ao pull request. */
+export type AgentFixStatus =
+  | "PROPOSED"
+  | "APPROVED"
+  | "CHANGES_REQUESTED"
+  | "DISCARDED"
+  | "SUPERSEDED"
+  | "PR_OPENED"
+  | "FAILED";
+
+/** Como o admin revisa uma correção. */
+export type AgentFixDecision = "APPROVE" | "REQUEST_CHANGES" | "DISCARD";
+
+/**
+ * Correção de código que o agente preparou, sem commit. Só vira pull request
+ * depois que um admin aprova, e o agente aplica exatamente este diff. Só vem
+ * para admin.
+ */
+export type AgentFix = {
+  id: number;
+  incidentId: number;
+  triageId: number | null;
+  /** owner/nome no GitHub. */
+  repository: string;
+  baseCommit: string | null;
+  summary: string;
+  /** A saída do git diff. */
+  patch: string;
+  testsRun: string | null;
+  status: AgentFixStatus;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  /** O ajuste pedido, ou uma observação de quem aprovou. */
+  reviewNote: string | null;
+  pullRequestUrl: string | null;
+  failureReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type ResponseSlaState =
   | "ON_TIME"
   | "AT_RISK"
@@ -143,6 +183,8 @@ export type Incident = {
   canDelete: boolean;
   /** Triagens do agente, a mais recente primeiro; vazio para o cliente. */
   agentTriages: AgentTriage[];
+  /** As correções do agente, a mais recente primeiro; só admin recebe. */
+  agentFixes: AgentFix[];
 };
 
 export type NotificationType =
