@@ -106,7 +106,17 @@ type Account = {
   token: string;
 };
 
+type AgentTriage = {
+  category: string;
+  suggestedPriority: string | null;
+  draftReply: string | null;
+};
+
 const bodyOf = <T>(response: { body: unknown }) => response.body as T;
+
+// O token do agente de triagem nos testes. Sem o gatilho da tarefa: os testes
+// nunca acionam o Claude Code.
+const AGENT_TOKEN = randomBytes(32).toString('hex');
 
 describe('API (e2e)', () => {
   let app: NestExpressApplication;
@@ -230,6 +240,9 @@ describe('API (e2e)', () => {
 
   beforeAll(async () => {
     assertDisposableDatabase();
+    process.env.AGENT_API_TOKEN = AGENT_TOKEN;
+    delete process.env.CLAUDE_TRIGGER_URL;
+    delete process.env.CLAUDE_TRIGGER_TOKEN;
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -679,6 +692,67 @@ describe('API (e2e)', () => {
     expect((await notificationsOf(carla.token)).items[0].type).toBe(
       'N1_REMOVED',
     );
+  });
+
+  it('lets the triage agent read the queue and leave a triage only the team sees', async () => {
+    const agent = bearer(AGENT_TOKEN);
+    const queueTotal = async () =>
+      bodyOf<{ total: number }>(
+        await http().get('/agent/queue').set(agent).expect(200),
+      ).total;
+
+    // Só com o token do agente: nem o token de um usuário entra.
+    await http().get('/agent/queue').expect(401);
+    await http().get('/agent/queue').set(bearer(admin.token)).expect(401);
+
+    const before = await queueTotal();
+    const { id } = await openIncident(carla.token, 'Nota rejeitada na SEFAZ');
+    expect(await queueTotal()).toBe(before + 1);
+
+    const read = bodyOf<{
+      description: string;
+      company: { id: number };
+      attachments: { url: string }[];
+    }>(await http().get(`/agent/incidents/${id}`).set(agent).expect(200));
+    expect(read.description).toBe('Nota rejeitada na SEFAZ: detalhes');
+    expect(read.company.id).toBe(beta.id);
+    expect(read.attachments).toHaveLength(1);
+
+    const triage = {
+      category: 'Bug',
+      suggestedPriority: 'ERROR',
+      summary: 'Rejeição conhecida, com contorno.',
+      draftReply: 'Rascunho só para a equipe revisar',
+    };
+    await http()
+      .post(`/agent/incidents/${id}/triage`)
+      .set(agent)
+      .send(triage)
+      .expect(201);
+    // Uma por prazo: a segunda execução do agente recebe 409.
+    await http()
+      .post(`/agent/incidents/${id}/triage`)
+      .set(agent)
+      .send(triage)
+      .expect(409);
+    expect(await queueTotal()).toBe(before);
+
+    const forClient = await getIncident(id, carla.token);
+    expect(forClient).not.toHaveProperty('agentTriages');
+    expect(JSON.stringify(forClient)).not.toContain(triage.draftReply);
+
+    const forAdmin = (await getIncident(id, admin.token)) as IncidentDetail & {
+      agentTriages: AgentTriage[];
+    };
+    expect(forAdmin.agentTriages).toMatchObject([
+      {
+        category: 'Bug',
+        suggestedPriority: 'ERROR',
+        draftReply: triage.draftReply,
+      },
+    ]);
+    // A triagem não é resposta da equipe: o relógio do SLA continua.
+    expect(forAdmin.sla).toMatchObject({ state: 'ON_TIME', respondedAt: null });
   });
 
   it('deletes incidents softly, keeping them in the trash until restored', async () => {

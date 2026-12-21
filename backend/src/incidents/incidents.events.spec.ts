@@ -10,6 +10,7 @@ import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { IncidentsService } from './incidents.service';
 import { TeamAlertsService } from '../team-alerts/team-alerts.service';
+import { AgentTriggerService } from '../agent/agent-trigger.service';
 
 const admin: JwtPayload = {
   sub: 1,
@@ -37,6 +38,11 @@ type WriteArg = {
   include?: { events?: unknown };
 };
 type ReadArg = { include: { events?: unknown } };
+
+const agentTrigger = {
+  incidentNeedsTriage: jest.fn(),
+  includesWebhook: false,
+};
 
 describe('IncidentsService audit events', () => {
   let prisma: {
@@ -75,6 +81,7 @@ describe('IncidentsService audit events', () => {
     logs: [],
     events: [],
     comments: [],
+    triages: [],
     ...overrides,
   });
 
@@ -102,6 +109,7 @@ describe('IncidentsService audit events', () => {
       prisma as unknown as PrismaService,
       storage,
       { newIncident: jest.fn() } as unknown as TeamAlertsService,
+      agentTrigger as unknown as AgentTriggerService,
     );
   });
 

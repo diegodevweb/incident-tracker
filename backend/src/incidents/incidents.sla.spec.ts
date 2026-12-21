@@ -8,6 +8,7 @@ import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { IncidentsService } from './incidents.service';
 import { TeamAlertsService } from '../team-alerts/team-alerts.service';
+import { AgentTriggerService } from '../agent/agent-trigger.service';
 
 const admin: JwtPayload = {
   sub: 1,
@@ -35,6 +36,11 @@ const brt = (local: string) => new Date(`${local}:00-03:00`);
 
 type WriteArg = { data: Record<string, unknown> };
 type FindManyArg = { select?: unknown; include?: unknown; where?: unknown };
+
+const agentTrigger = {
+  incidentNeedsTriage: jest.fn(),
+  includesWebhook: false,
+};
 
 describe('IncidentsService first response SLA', () => {
   let prisma: {
@@ -79,6 +85,7 @@ describe('IncidentsService first response SLA', () => {
     logs: [],
     events: [],
     comments: [],
+    triages: [],
     ...overrides,
   });
 
@@ -117,6 +124,7 @@ describe('IncidentsService first response SLA', () => {
       prisma as unknown as PrismaService,
       storage,
       { newIncident: jest.fn() } as unknown as TeamAlertsService,
+      agentTrigger as unknown as AgentTriggerService,
     );
   });
 

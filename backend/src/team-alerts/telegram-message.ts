@@ -1,4 +1,5 @@
 import { FIRST_RESPONSE_TARGET_LABEL } from '../incidents/sla';
+import type { AgentTriageAlert } from './agent-triage-alert';
 import {
   type NewIncidentAlert,
   PRIORITY_SEVERITY,
@@ -107,6 +108,69 @@ function incidentListMessage(
 
   if (panelUrl) {
     lines.push('', link(`${panelUrl}/dashboard/incidents`, 'Abrir no painel'));
+  }
+
+  return lines.join('\n');
+}
+
+// Cada parte da triagem cortada no seu limite: somadas, ficam longe dos 4096
+// caracteres do Telegram (que conta o texto já sem as tags e os escapes).
+const MAX_CATEGORY_LENGTH = 100;
+const MAX_SUMMARY_LENGTH = 900;
+const MAX_SECTION_LENGTH = 600;
+
+/**
+ * A triagem do agente no Telegram: o que ele entendeu, o que fez, o que
+ * propõe e o que precisa saber. O rascunho de resposta ao cliente fica só no
+ * painel, onde o admin revisa antes de enviar.
+ */
+export function agentTriageMessage(
+  alert: AgentTriageAlert,
+  panelUrl: string | null,
+) {
+  const current = priorityLabel(alert.priority, alert.source);
+  const lines = [
+    `🤖 <b>Triagem do chamado #${alert.incidentId}</b>`,
+    `<b>${plain(alert.title, MAX_TITLE_LENGTH)}</b>`,
+    '',
+    `Cliente: ${plain(alert.companyName, MAX_NAME_LENGTH)}`,
+    `Criticidade: ${current} (responder ${FIRST_RESPONSE_TARGET_LABEL[alert.priority]})`,
+    `Categoria: ${plain(alert.category, MAX_CATEGORY_LENGTH)}`,
+  ];
+
+  if (alert.suggestedPriority) {
+    lines.push(
+      `⚠️ Sugere mudar a criticidade para ${priorityLabel(alert.suggestedPriority, alert.source)}`,
+    );
+  }
+
+  if (alert.suggestedN1) {
+    lines.push('⚠️ Sugere classificar como N1');
+  }
+
+  lines.push('', '<b>Resumo</b>', plain(alert.summary, MAX_SUMMARY_LENGTH));
+
+  const sections: [string, string | null][] = [
+    ['O que já fez', alert.actionsTaken],
+    ['Próximos passos', alert.nextSteps],
+    ['Dúvidas para a equipe', alert.questions],
+  ];
+
+  for (const [title, text] of sections) {
+    if (text?.trim()) {
+      lines.push('', `<b>${title}</b>`, plain(text, MAX_SECTION_LENGTH));
+    }
+  }
+
+  if (alert.hasDraftReply) {
+    lines.push('', '✍️ Tem um rascunho de resposta ao cliente no painel.');
+  }
+
+  if (panelUrl) {
+    lines.push(
+      '',
+      link(incidentUrl(panelUrl, alert.incidentId), 'Abrir no painel'),
+    );
   }
 
   return lines.join('\n');

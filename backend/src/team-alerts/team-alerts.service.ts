@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type { AgentTriageAlert } from './agent-triage-alert';
 import type { NewIncidentAlert } from './new-incident-alert';
 import { TeamAlertChannel } from './team-alert-channel';
 
@@ -39,6 +40,23 @@ export class TeamAlertsService {
     }
 
     this.sending ??= this.sendQueued();
+  }
+
+  /**
+   * Uma mensagem por triagem, sem fila: o agente grava uma de cada vez. Como
+   * o aviso de chamado novo, não espera o envio e nunca lança.
+   */
+  agentTriage(alert: AgentTriageAlert) {
+    if (!this.channel.enabled) {
+      return;
+    }
+
+    this.channel.sendAgentTriage(alert).catch((error: unknown) => {
+      this.logger.error(
+        `Triagem do chamado #${alert.incidentId} não enviada`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    });
   }
 
   /** Resolve quando a fila esvazia (para os testes). */

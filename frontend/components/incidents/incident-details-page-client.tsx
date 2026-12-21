@@ -9,8 +9,13 @@ import { fetchIncident, markNotificationsRead } from "@/lib/api";
 import { announceNotificationsChanged } from "@/lib/notifications";
 import { getInitials } from "@/lib/session";
 import type { Incident } from "@/lib/types";
+import { IncidentAgentTriage } from "./incident-agent-triage";
 import { IncidentAttachments } from "./incident-attachments";
-import { IncidentConversation } from "./incident-conversation";
+import {
+  CONVERSATION_CARD_ID,
+  IncidentConversation,
+  REPLY_FIELD_ID,
+} from "./incident-conversation";
 import { IncidentDeletedNotice } from "./incident-deletion";
 import { IncidentDetails } from "./incident-details";
 import { IncidentManagementPanel } from "./incident-management-panel";
@@ -32,6 +37,8 @@ export function IncidentDetailsPageClient({ id }: { id: number }) {
   const [error, setError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  // Fica aqui, e não na conversa, para a triagem do agente poder preenchê-la.
+  const [replyMessage, setReplyMessage] = useState("");
   const activeRole = session?.user.role ?? "CLIENT";
 
   useEffect(() => {
@@ -92,6 +99,35 @@ export function IncidentDetailsPageClient({ id }: { id: number }) {
     void refreshIncident();
   }
 
+  // O rascunho do agente vai para a caixa da conversa, aberta e em foco, para
+  // o admin revisar antes de enviar. O que ele já escreveu só é trocado se ele
+  // confirmar.
+  function handleUseDraft(draft: string) {
+    if (
+      replyMessage.trim() &&
+      replyMessage !== draft &&
+      !window.confirm(
+        "Trocar o que você já escreveu na conversa pelo rascunho do agente?",
+      )
+    ) {
+      return;
+    }
+
+    setReplyMessage(draft);
+
+    const card = document.getElementById(CONVERSATION_CARD_ID);
+
+    if (card instanceof HTMLDetailsElement) {
+      card.open = true;
+    }
+
+    requestAnimationFrame(() => {
+      const field = document.getElementById(REPLY_FIELD_ID);
+      field?.scrollIntoView({ behavior: "smooth", block: "center" });
+      field?.focus({ preventScroll: true });
+    });
+  }
+
   const displayName = session?.user.name ?? "Usuário";
   const deleted = Boolean(incident?.deletedAt);
 
@@ -138,10 +174,20 @@ export function IncidentDetailsPageClient({ id }: { id: number }) {
               onDeleted={handleDeleted}
             />
 
+            {activeRole === "ADMIN" ? (
+              <IncidentAgentTriage
+                incident={incident}
+                readOnly={deleted}
+                onUseDraft={handleUseDraft}
+              />
+            ) : null}
+
             <IncidentConversation
               incident={incident}
               role={activeRole}
               readOnly={deleted}
+              message={replyMessage}
+              onMessageChange={setReplyMessage}
               onUpdated={setIncident}
               onRefresh={refreshIncident}
             />

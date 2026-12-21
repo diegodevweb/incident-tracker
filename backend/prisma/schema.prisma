@@ -157,6 +157,7 @@ model Incident {
   events            IncidentEvent[]
   comments          IncidentComment[]
   notifications     Notification[]
+  triages           IncidentTriage[]
 }
 
 model IncidentAttachment {
@@ -225,6 +226,39 @@ model IncidentComment {
   author   User     @relation(fields: [authorId], references: [id], onDelete: Restrict)
 
   @@index([incidentId, createdAt])
+}
+
+/// Triagem do agente (Claude Code, rodando na tarefa agendada): a leitura dele
+/// do chamado para a equipe. Só os admins veem; nada daqui chega ao cliente,
+/// e gravar uma triagem não para o relógio do SLA. Só recebe inserts.
+model IncidentTriage {
+  id                Int            @id @default(autoincrement())
+  incidentId        Int
+  /// O início do prazo que a triagem atende: a abertura ou a última
+  /// reabertura. Uma triagem por prazo: duas execuções do agente ao mesmo
+  /// tempo não duplicam a triagem.
+  cycleStartedAt    DateTime
+  /// Bug, dúvida de uso, configuração... (a lista está no prompt do agente).
+  category          String
+  /// Nula quando o agente concorda com a criticidade do chamado.
+  suggestedPriority IncidentLevel?
+  suggestedN1       Boolean        @default(false)
+  summary           String         @db.Text
+  /// O que o agente já fez (investigou, abriu um PR...).
+  actionsTaken      String?        @db.Text
+  /// O que ele propõe fazer, e o que espera da equipe para isso.
+  nextSteps         String?        @db.Text
+  /// Dúvidas para a equipe (não para o cliente).
+  questions         String?        @db.Text
+  /// Rascunho de resposta ao cliente. Só sai se um admin enviar.
+  draftReply        String?        @db.Text
+  /// A sessão do Claude Code que fez a triagem, para conferir o raciocínio.
+  sessionUrl        String?
+  createdAt         DateTime       @default(now())
+
+  incident Incident @relation(fields: [incidentId], references: [id])
+
+  @@unique([incidentId, cycleStartedAt])
 }
 
 /// Aviso no painel para um usuário cliente: a equipe mexeu num chamado da

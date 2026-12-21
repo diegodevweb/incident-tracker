@@ -1,6 +1,11 @@
 import { IncidentLevel, IncidentSource } from '@prisma/client';
+import type { AgentTriageAlert } from './agent-triage-alert';
 import type { NewIncidentAlert } from './new-incident-alert';
-import { MAX_LISTED_INCIDENTS, newIncidentsMessage } from './telegram-message';
+import {
+  MAX_LISTED_INCIDENTS,
+  agentTriageMessage,
+  newIncidentsMessage,
+} from './telegram-message';
 
 const PANEL = 'https://painel.exemplo.com';
 
@@ -144,6 +149,91 @@ describe('newIncidentsMessage', () => {
       .replace(/<[^>]+>/g, '')
       .replace(/&[a-z]+;/g, '_');
 
+    expect(visible.length).toBeLessThan(4096);
+  });
+});
+
+describe('agentTriageMessage', () => {
+  const triage = (
+    overrides: Partial<AgentTriageAlert> = {},
+  ): AgentTriageAlert => ({
+    incidentId: 42,
+    title: 'Nota rejeitada na filial 3',
+    companyName: 'Alfa Ltda',
+    priority: IncidentLevel.ERROR,
+    source: IncidentSource.DASHBOARD,
+    category: 'Bug',
+    suggestedPriority: null,
+    suggestedN1: false,
+    summary: 'Rejeição 539: CFOP errado no cadastro do produto.',
+    actionsTaken: null,
+    nextSteps: null,
+    questions: null,
+    hasDraftReply: false,
+    ...overrides,
+  });
+
+  it('says what the agent understood, with the link', () => {
+    expect(agentTriageMessage(triage(), PANEL)).toBe(
+      [
+        '🤖 <b>Triagem do chamado #42</b>',
+        '<b>Nota rejeitada na filial 3</b>',
+        '',
+        'Cliente: Alfa Ltda',
+        'Criticidade: Alta (responder até 4h úteis)',
+        'Categoria: Bug',
+        '',
+        '<b>Resumo</b>',
+        'Rejeição 539: CFOP errado no cadastro do produto.',
+        '',
+        '<a href="https://painel.exemplo.com/dashboard/incidents/42">Abrir no painel</a>',
+      ].join('\n'),
+    );
+  });
+
+  it('highlights the suggestions and the questions for the team', () => {
+    const text = agentTriageMessage(
+      triage({
+        suggestedPriority: IncidentLevel.CRITICAL,
+        suggestedN1: true,
+        actionsTaken: 'Achei o chamado #8, igual.',
+        nextSteps: 'Corrigir o cadastro.',
+        questions: 'O cliente mudou o cadastro?',
+        hasDraftReply: true,
+      }),
+      PANEL,
+    );
+
+    expect(text).toContain('⚠️ Sugere mudar a criticidade para Crítica');
+    expect(text).toContain('⚠️ Sugere classificar como N1');
+    expect(text).toContain('<b>O que já fez</b>\nAchei o chamado #8, igual.');
+    expect(text).toContain('<b>Próximos passos</b>\nCorrigir o cadastro.');
+    expect(text).toContain(
+      '<b>Dúvidas para a equipe</b>\nO cliente mudou o cadastro?',
+    );
+    expect(text).toContain('rascunho de resposta ao cliente no painel');
+  });
+
+  it('escapes what the agent wrote and keeps the message short', () => {
+    const text = agentTriageMessage(
+      triage({
+        category: '<b>Bug</b>',
+        summary: '<script>'.repeat(500),
+        questions: 'x'.repeat(5_000),
+      }),
+      null,
+    );
+
+    expect(text).toContain('Categoria: &lt;b&gt;Bug&lt;/b&gt;');
+    expect(text).not.toContain('<script>');
+    expect(text).not.toContain('<a ');
+    // O Telegram conta o texto sem as tags e com os escapes desfeitos.
+    const visible = text
+      .replace(/<[^>]+>/g, '')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, '&');
     expect(visible.length).toBeLessThan(4096);
   });
 });

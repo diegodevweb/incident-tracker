@@ -14,6 +14,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.types';
 import { IncidentsService } from './incidents.service';
 import { TeamAlertsService } from '../team-alerts/team-alerts.service';
+import { AgentTriggerService } from '../agent/agent-trigger.service';
 
 // O que o SLA lê do chamado; o banco sempre devolve.
 const slaFields = {
@@ -31,6 +32,11 @@ const png = (originalname: string) => ({
   mimetype: 'image/png',
   size: PNG.length,
 });
+
+const agentTrigger = {
+  incidentNeedsTriage: jest.fn(),
+  includesWebhook: false,
+};
 
 describe('IncidentsService access rules', () => {
   const admin: JwtPayload = {
@@ -77,6 +83,7 @@ describe('IncidentsService access rules', () => {
           logs: [],
           events: [],
           comments: [],
+          triages: [],
           company: {},
         }),
         findMany: jest.fn().mockResolvedValue([]),
@@ -101,6 +108,7 @@ describe('IncidentsService access rules', () => {
       prisma as unknown as PrismaService,
       storage as unknown as StorageService,
       teamAlerts as unknown as TeamAlertsService,
+      agentTrigger as unknown as AgentTriggerService,
     );
   });
 
@@ -124,6 +132,7 @@ describe('IncidentsService access rules', () => {
     logs: [],
     events: [],
     comments: [],
+    triages: [],
     company: {},
   });
 
@@ -271,6 +280,7 @@ describe('IncidentsService access rules', () => {
         logs: [],
         events: [],
         comments: [],
+        triages: [],
         company: { id: 7, name: 'Alfa Ltda' },
         createdBy: { id: 2, name: 'Cliente Alfa' },
       });
