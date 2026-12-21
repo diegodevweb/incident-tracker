@@ -17,15 +17,22 @@ function formatDate(value: string) {
   }).format(new Date(value));
 }
 
+/** Para a triagem do agente abrir a conversa e pôr o rascunho na resposta. */
+export const CONVERSATION_CARD_ID = "incident-conversation";
+export const REPLY_FIELD_ID = "incident-reply";
+
 /**
  * Conversa entre a empresa e a equipe. O admin escreve quando quiser; o
  * cliente responde depois que a equipe mandou a primeira mensagem (a API
- * confere a mesma regra).
+ * confere a mesma regra). O texto da resposta fica com a página, que pode
+ * preenchê-lo com o rascunho do agente.
  */
 export function IncidentConversation({
   incident,
   role,
   readOnly = false,
+  message,
+  onMessageChange,
   onUpdated,
   onRefresh,
 }: {
@@ -33,10 +40,11 @@ export function IncidentConversation({
   role: UserRole;
   /** Chamado excluído: a conversa fica só para leitura. */
   readOnly?: boolean;
+  message: string;
+  onMessageChange: (message: string) => void;
   onUpdated: (incident: Incident) => void;
   onRefresh: () => Promise<void>;
 }) {
-  const [message, setMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -52,7 +60,7 @@ export function IncidentConversation({
     startTransition(async () => {
       try {
         onUpdated(await addIncidentComment(incident.id, message));
-        setMessage("");
+        onMessageChange("");
       } catch (caught) {
         setError(
           caught instanceof Error
@@ -65,6 +73,7 @@ export function IncidentConversation({
 
   return (
     <CollapsibleCard
+      id={CONVERSATION_CARD_ID}
       title="Conversa"
       description={
         role === "ADMIN"
@@ -115,11 +124,12 @@ export function IncidentConversation({
               {role === "ADMIN" ? "Responder à empresa" : "Responder à equipe"}
             </span>
             <textarea
+              id={REPLY_FIELD_ID}
               rows={4}
               required
               maxLength={MAX_MESSAGE_LENGTH}
               value={message}
-              onChange={(event) => setMessage(event.target.value)}
+              onChange={(event) => onMessageChange(event.target.value)}
               className="textarea textarea-bordered w-full"
               placeholder={
                 role === "ADMIN"

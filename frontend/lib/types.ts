@@ -63,6 +63,28 @@ export type IncidentComment = {
   authorRole: UserRole;
 };
 
+/**
+ * Triagem do agente (Claude Code, na tarefa agendada): a leitura dele do
+ * chamado para a equipe. Só vem para admin; o cliente nunca a vê.
+ */
+export type AgentTriage = {
+  id: number;
+  /** O início do prazo que a triagem atende: a abertura ou a reabertura. */
+  cycleStartedAt: string;
+  category: string;
+  /** Nula quando o agente concorda com a criticidade do chamado. */
+  suggestedPriority: IncidentLevel | null;
+  suggestedN1: boolean;
+  summary: string;
+  actionsTaken: string | null;
+  nextSteps: string | null;
+  questions: string | null;
+  /** Rascunho de resposta ao cliente: só sai se um admin enviar. */
+  draftReply: string | null;
+  sessionUrl: string | null;
+  createdAt: string;
+};
+
 export type ResponseSlaState =
   | "ON_TIME"
   | "AT_RISK"
@@ -119,6 +141,8 @@ export type Incident = {
   deletionReason: string | null;
   /** Se quem está logado pode excluir o chamado; só vem no detalhe. */
   canDelete: boolean;
+  /** Triagens do agente, a mais recente primeiro; vazio para o cliente. */
+  agentTriages: AgentTriage[];
 };
 
 export type NotificationType =

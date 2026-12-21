@@ -5,6 +5,7 @@
  * RefreshButton). Com `flush`, o conteúdo vai de borda a borda (ex.: tabela).
  */
 export function CollapsibleCard({
+  id,
   title,
   description,
   summary,
@@ -14,6 +15,8 @@ export function CollapsibleCard({
   className = "",
   children,
 }: {
+  /** Para abrir o card e rolar até ele de outro lugar da página. */
+  id?: string;
   title: string;
   description?: string;
   summary?: string;
@@ -25,6 +28,7 @@ export function CollapsibleCard({
 }) {
   return (
     <details
+      id={id}
       open={defaultOpen}
       className={`group app-surface card border ${className}`}
     >

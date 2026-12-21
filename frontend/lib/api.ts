@@ -1,5 +1,6 @@
 import type {
   AccountProfile,
+  AgentTriage,
   AuthSession,
   Company,
   CompanyListPage,
@@ -41,6 +42,8 @@ type BackendIncident = {
   deletionReason?: string | null;
   // Só o detalhe diz se quem está logado pode excluir.
   canDelete?: boolean;
+  // Só o detalhe, e só para admin.
+  agentTriages?: AgentTriage[];
   // A listagem não traz anexos nem logs; só o detalhe.
   attachments?: {
     id: number;
@@ -173,6 +176,7 @@ function mapIncident(incident: BackendIncident): Incident {
     deletedByName: incident.deletedBy?.name ?? null,
     deletionReason: incident.deletionReason ?? null,
     canDelete: incident.canDelete ?? false,
+    agentTriages: incident.agentTriages ?? [],
   };
 }
 
