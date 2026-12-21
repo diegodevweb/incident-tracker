@@ -18,7 +18,11 @@ const alert = (id: number): NewIncidentAlert => ({
 });
 
 describe('TeamAlertsService', () => {
-  let channel: { enabled: boolean; sendNewIncidents: jest.Mock };
+  let channel: {
+    enabled: boolean;
+    sendNewIncidents: jest.Mock;
+    sendAgentTriage: jest.Mock;
+  };
   let service: TeamAlertsService;
 
   beforeEach(() => {
@@ -26,6 +30,7 @@ describe('TeamAlertsService', () => {
     channel = {
       enabled: true,
       sendNewIncidents: jest.fn().mockResolvedValue(undefined),
+      sendAgentTriage: jest.fn().mockResolvedValue(undefined),
     };
     service = new TeamAlertsService(channel);
   });
@@ -107,5 +112,50 @@ describe('TeamAlertsService', () => {
     await jest.advanceTimersByTimeAsync(ALERT_INTERVAL_MS);
 
     expect(channel.sendNewIncidents).not.toHaveBeenCalled();
+  });
+
+  describe('agentTriage', () => {
+    const triage = {
+      incidentId: 42,
+      title: 'Nota rejeitada',
+      companyName: 'Alfa Ltda',
+      priority: IncidentLevel.ERROR,
+      source: IncidentSource.DASHBOARD,
+      category: 'Bug',
+      suggestedPriority: null,
+      suggestedN1: false,
+      summary: 'Resumo',
+      actionsTaken: null,
+      nextSteps: null,
+      questions: null,
+      hasDraftReply: false,
+    };
+
+    it('sends each triage right away', () => {
+      service.agentTriage(triage);
+
+      expect(channel.sendAgentTriage).toHaveBeenCalledWith(triage);
+    });
+
+    it('sends nothing while the channel is off', () => {
+      channel.enabled = false;
+
+      service.agentTriage(triage);
+
+      expect(channel.sendAgentTriage).not.toHaveBeenCalled();
+    });
+
+    it('only logs a failed delivery', async () => {
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+      channel.sendAgentTriage.mockRejectedValueOnce(new Error('fora do ar'));
+
+      expect(() => service.agentTriage(triage)).not.toThrow();
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(error).toHaveBeenCalledWith(
+        'Triagem do chamado #42 não enviada',
+        expect.any(String),
+      );
+    });
   });
 });

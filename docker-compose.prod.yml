@@ -94,6 +94,12 @@ services:
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       # O link do chamado no aviso.
       PANEL_URL: https://${DOMAIN}
+      # Agente de triagem, opcional (ver o README): o token das rotas /agent e
+      # o gatilho de API da tarefa agendada do Claude Code.
+      AGENT_API_TOKEN: ${AGENT_API_TOKEN:-}
+      CLAUDE_TRIGGER_URL: ${CLAUDE_TRIGGER_URL:-}
+      CLAUDE_TRIGGER_TOKEN: ${CLAUDE_TRIGGER_TOKEN:-}
+      AGENT_TRIAGE_WEBHOOK: ${AGENT_TRIAGE_WEBHOOK:-false}
     depends_on:
       mysql:
         condition: service_healthy

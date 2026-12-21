@@ -11,6 +11,7 @@ import { HealthModule } from './health/health.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { StorageModule } from './storage/storage.module';
 import { WebhookKeysModule } from './webhook-keys/webhook-keys.module';
+import { AgentModule } from './agent/agent.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -26,6 +27,7 @@ import { WebhookKeysModule } from './webhook-keys/webhook-keys.module';
     CompaniesModule,
     HealthModule,
     NotificationsModule,
+    AgentModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

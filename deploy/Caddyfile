@@ -32,6 +32,14 @@
 		reverse_proxy api:3001
 	}
 
+	# O agente de triagem (a tarefa agendada do Claude Code) lê os chamados e
+	# grava as triagens pelas rotas /agent, autenticadas pelo AGENT_API_TOKEN.
+	# Sem o token configurado na API, elas respondem 401.
+	@agent path /agent/*
+	handle @agent {
+		reverse_proxy api:3001
+	}
+
 	# O resto é o painel, que fala com a API pela rede interna. O X-Real-IP é
 	# sempre sobrescrito aqui: é com ele que o painel informa à API o IP do
 	# cliente, e o limite de tentativas de login depende de não ser forjável.

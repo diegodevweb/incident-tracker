@@ -4,6 +4,7 @@ import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { IncidentsService } from './incidents.service';
 import { TeamAlertsService } from '../team-alerts/team-alerts.service';
+import { AgentTriggerService } from '../agent/agent-trigger.service';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00]);
@@ -19,6 +20,11 @@ const file = (
   mimetype,
   size: buffer.length,
 });
+
+const agentTrigger = {
+  incidentNeedsTriage: jest.fn(),
+  includesWebhook: false,
+};
 
 describe('IncidentsService uploads', () => {
   const admin: JwtPayload = {
@@ -62,6 +68,7 @@ describe('IncidentsService uploads', () => {
     logs: [],
     events: [],
     comments: [],
+    triages: [],
     company: {},
   };
 
@@ -86,6 +93,7 @@ describe('IncidentsService uploads', () => {
       prisma as unknown as PrismaService,
       storage,
       { newIncident: jest.fn() } as unknown as TeamAlertsService,
+      agentTrigger as unknown as AgentTriggerService,
     );
   });
 

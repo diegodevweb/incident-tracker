@@ -10,6 +10,7 @@ import { JwtPayload } from '../auth/jwt-payload.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { IncidentsService } from './incidents.service';
 import { TeamAlertsService } from '../team-alerts/team-alerts.service';
+import { AgentTriggerService } from '../agent/agent-trigger.service';
 
 const admin: JwtPayload = {
   sub: 1,
@@ -42,6 +43,11 @@ type QueryArg = {
   orderBy?: unknown;
 };
 type Call = [QueryArg];
+
+const agentTrigger = {
+  incidentNeedsTriage: jest.fn(),
+  includesWebhook: false,
+};
 
 describe('IncidentsService pagination, report limits and user exposure', () => {
   let prisma: {
@@ -81,6 +87,7 @@ describe('IncidentsService pagination, report limits and user exposure', () => {
     logs: [],
     events: [],
     comments: [],
+    triages: [],
     ...overrides,
   });
 
@@ -110,6 +117,7 @@ describe('IncidentsService pagination, report limits and user exposure', () => {
       prisma as unknown as PrismaService,
       storage,
       { newIncident: jest.fn() } as unknown as TeamAlertsService,
+      agentTrigger as unknown as AgentTriggerService,
     );
   });
 

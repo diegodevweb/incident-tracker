@@ -4,6 +4,7 @@ import { IncidentLevel, IncidentSource } from '@prisma/client';
 import type { NewIncidentAlert } from './new-incident-alert';
 import { TeamAlertsConfig } from './team-alerts.config';
 import { TelegramAlertChannel } from './telegram-alert-channel';
+import { agentTriageMessage } from './telegram-message';
 
 const TOKEN = '123456:token-de-teste';
 
@@ -159,5 +160,42 @@ describe('TelegramAlertChannel', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('429'));
+  });
+
+  it('sends the agent triage to every chat', async () => {
+    const channel = channelWith({
+      TELEGRAM_BOT_TOKEN: TOKEN,
+      TELEGRAM_CHAT_ID: '111,-222',
+      PANEL_URL: 'https://painel.exemplo.com',
+    });
+    const triage = {
+      incidentId: 42,
+      title: 'Nota rejeitada',
+      companyName: 'Alfa Ltda',
+      priority: IncidentLevel.ERROR,
+      source: IncidentSource.DASHBOARD,
+      category: 'Bug',
+      suggestedPriority: null,
+      suggestedN1: false,
+      summary: 'Resumo',
+      actionsTaken: null,
+      nextSteps: null,
+      questions: null,
+      hasDraftReply: false,
+    };
+
+    await channel.sendAgentTriage(triage);
+
+    const text = agentTriageMessage(triage, 'https://painel.exemplo.com');
+    expect(sentBodies()).toEqual([
+      expect.objectContaining({ chat_id: '111', text, parse_mode: 'HTML' }),
+      expect.objectContaining({ chat_id: '-222', text, parse_mode: 'HTML' }),
+    ]);
+  });
+
+  it('sends no triage without configuration', async () => {
+    await channelWith({}).sendAgentTriage({} as never);
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

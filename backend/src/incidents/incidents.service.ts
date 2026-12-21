@@ -48,6 +48,7 @@ import {
   INCIDENT_COMMENTS_QUERY,
   toPublicIncidentComment,
 } from './incident-comments';
+import { INCIDENT_TRIAGES_QUERY, toAgentTriage } from './incident-triages';
 import {
   type IncidentNotice,
   noticesForIncidentUpdate,
@@ -63,6 +64,7 @@ import { JwtPayload } from '../auth/jwt-payload.interface';
 import type { AuthenticatedWebhookKey } from '../webhook-keys/webhook-keys.service';
 import { TeamAlertsService } from '../team-alerts/team-alerts.service';
 import { toNewIncidentAlert } from '../team-alerts/new-incident-alert';
+import { AgentTriggerService } from '../agent/agent-trigger.service';
 
 type UploadedAttachment = {
   buffer: Buffer;
@@ -80,6 +82,8 @@ const INCIDENT_DETAIL_INCLUDE = {
   logs: { orderBy: { occurredAt: 'desc' } },
   events: INCIDENT_EVENTS_QUERY,
   comments: INCIDENT_COMMENTS_QUERY,
+  // Só para admin: presentIncidentDetail tira as triagens da resposta do cliente.
+  triages: INCIDENT_TRIAGES_QUERY,
 } satisfies Prisma.IncidentInclude;
 
 type IncidentDetailRow = Prisma.IncidentGetPayload<{
@@ -163,6 +167,7 @@ export class IncidentsService {
     private readonly prisma: PrismaService,
     private readonly storageService: StorageService,
     private readonly teamAlerts: TeamAlertsService,
+    private readonly agentTrigger: AgentTriggerService,
   ) {}
 
   // Exemplos que o cliente reconhece na própria rotina: sem eles, tudo vira
@@ -454,9 +459,11 @@ export class IncidentsService {
       }),
     );
 
-    // Chamado aberto pela própria equipe não precisa avisar a equipe.
+    // Chamado aberto pela própria equipe não precisa avisar a equipe nem de
+    // triagem: ele já nasce respondido.
     if (user.role !== UserRole.ADMIN) {
       this.teamAlerts.newIncident(toNewIncidentAlert(incident));
+      this.agentTrigger.incidentNeedsTriage(incident.id, 'NEW');
     }
 
     return {
@@ -755,6 +762,13 @@ export class IncidentsService {
         }),
     );
 
+    // O cliente reabriu: começa um prazo novo, sem resposta, e o agente faz
+    // uma triagem nova. Reaberto pela equipe já nasce respondido; N1 não é
+    // atendido pela equipe.
+    if (reopening && user.role !== UserRole.ADMIN && !current.n1ClassifiedAt) {
+      this.agentTrigger.incidentNeedsTriage(id, 'REOPENED');
+    }
+
     return this.presentIncidentDetail(incident, user);
   }
 
@@ -1004,6 +1018,11 @@ export class IncidentsService {
     });
 
     this.teamAlerts.newIncident(toNewIncidentAlert(incidentLog));
+
+    // O webhook manda rajadas: só entra na triagem quando AGENT_TRIAGE_WEBHOOK=true.
+    if (this.agentTrigger.includesWebhook) {
+      this.agentTrigger.incidentNeedsTriage(incidentLog.id, 'NEW');
+    }
 
     return {
       message: 'Erro cadastrado com sucesso',
@@ -1340,12 +1359,17 @@ export class IncidentsService {
     incident: IncidentDetailRow,
     user: JwtPayload,
   ) {
-    const { events, comments, ...rest } = incident;
+    // As triagens saem do resto mesmo para o admin, que as recebe à parte: o
+    // cliente nunca vê a leitura do agente nem o rascunho de resposta.
+    const { events, comments, triages, ...rest } = incident;
 
     return {
       ...(await this.resolveIncidentAttachmentUrls(withSla(rest))),
       events: events.map(toPublicIncidentEvent),
       comments: comments.map(toPublicIncidentComment),
+      ...(user.role === UserRole.ADMIN
+        ? { agentTriages: triages.map(toAgentTriage) }
+        : {}),
       canDelete:
         !incident.deletedAt &&
         (user.role === UserRole.ADMIN || clientMayDelete(incident, user)),
