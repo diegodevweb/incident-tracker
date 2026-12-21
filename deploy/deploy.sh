@@ -66,6 +66,21 @@ backup_database() {
   BACKUP_FILE=$file
 }
 
+# O Caddyfile entra no Caddy como um arquivo montado sozinho. O git checkout
+# troca o arquivo por outro, o container continua vendo o antigo, e o up -d não
+# recria o Caddy, porque a configuração dele no compose não mudou. Quando o
+# arquivo do container é diferente do repositório, recria o Caddy (o site fica
+# alguns segundos fora do ar).
+refresh_caddy() {
+  if "${COMPOSE[@]}" exec -T caddy cat /etc/caddy/Caddyfile 2>/dev/null |
+    cmp -s - deploy/Caddyfile; then
+    return 0
+  fi
+
+  log "o Caddyfile mudou: recriando o caddy"
+  "${COMPOSE[@]}" up -d --no-deps --force-recreate --wait --wait-timeout "$WAIT_TIMEOUT" caddy
+}
+
 # Etapa 1: confere o pedido, faz o backup, guarda as imagens em uso e troca o
 # código. Termina com exec na versão nova deste script, que faz a etapa 2.
 prepare() {
@@ -134,7 +149,8 @@ release() {
   log "build das imagens"
   if "${COMPOSE[@]}" build --pull &&
     log "subindo (até ${WAIT_TIMEOUT}s para os healthchecks)" &&
-    "${COMPOSE[@]}" up -d --wait --wait-timeout "$WAIT_TIMEOUT"; then
+    "${COMPOSE[@]}" up -d --wait --wait-timeout "$WAIT_TIMEOUT" &&
+    refresh_caddy; then
     # Imagens sem nome que sobraram dos builds anteriores, só deste projeto.
     docker image prune -f --filter "label=com.docker.compose.project=$(project_name)" >/dev/null || true
     log "pronto: produção em ${DEPLOY_TO:0:7}"
@@ -161,7 +177,9 @@ rollback() {
   done
 
   log "voltando para ${DEPLOY_FROM:0:7}"
-  if "${COMPOSE[@]}" up -d --no-build --wait --wait-timeout "$WAIT_TIMEOUT"; then
+  # O Caddyfile também volta: se o novo derrubou o Caddy, o antigo entra no lugar.
+  if "${COMPOSE[@]}" up -d --no-build --wait --wait-timeout "$WAIT_TIMEOUT" &&
+    refresh_caddy; then
     log "a versão anterior (${DEPLOY_FROM:0:7}) está no ar"
   else
     log "a versão anterior também não ficou saudável: veja docker compose ps e os logs"

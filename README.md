@@ -432,7 +432,8 @@ Without an argument it deploys the latest `main` from GitHub; `deploy/deploy.sh 
 2. Backs up the database to `~/backups/pre-deploy-<date>-<commit>.sql.gz` and keeps the last 10 of these (`DEPLOY_BACKUP_DIR` and `DEPLOY_KEEP_BACKUPS` change that)
 3. Keeps the running images as `previous`, if they are healthy
 4. Checks out the commit, builds with `--pull`, runs `up -d` and waits up to 5 minutes (`DEPLOY_WAIT_TIMEOUT`) for the health checks. New migrations are applied on the way
-5. If the new version does not come up healthy, puts the previous code and images back, prints `ps` and the logs, and exits with an error
+5. Recreates Caddy when `deploy/Caddyfile` changed. The file is mounted on its own, so after the checkout Caddy would keep reading the old one, and `up -d` does not recreate it. The site is down for a few seconds then
+6. If the new version does not come up healthy (Caddy included), puts the previous code, images and Caddyfile back, prints `ps` and the logs, and exits with an error
 
 The API and the panel are down for a few seconds while they are recreated. It does not go back to an older commit than the one running (with `DEPLOY_ALLOW_OLDER=1` it does). `--pull` refreshes the base images of the API and the panel so they get their security fixes; run `deploy/deploy.sh` now and then even without a new version. The `mysql` and `caddy` images are not built here: `docker compose -f docker-compose.prod.yml pull` fetches newer ones and `up -d` applies them (back up first, since a MySQL update runs on start).
 
