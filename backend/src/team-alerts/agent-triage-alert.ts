@@ -17,4 +17,25 @@ export type AgentTriageAlert = {
   questions: string | null;
   /** O rascunho em si fica no painel, onde o admin revisa antes de enviar. */
   hasDraftReply: boolean;
+  /** O repositório da correção que veio junto, esperando aprovação. */
+  fixRepository: string | null;
+};
+
+/** O que aconteceu com uma correção do agente fora da triagem. */
+export type AgentFixEvent =
+  /** Versão nova, depois de um ajuste pedido: espera aprovação. */
+  | 'PROPOSED'
+  /** O agente abriu o PR da correção aprovada. */
+  | 'PR_OPENED'
+  /** O agente não conseguiu aplicar o diff ou abrir o PR. */
+  | 'FAILED';
+
+export type AgentFixAlert = {
+  event: AgentFixEvent;
+  incidentId: number;
+  title: string;
+  repository: string;
+  summary: string;
+  pullRequestUrl: string | null;
+  failureReason: string | null;
 };

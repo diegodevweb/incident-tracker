@@ -1,9 +1,13 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import type { AgentTriageAlert } from './agent-triage-alert';
+import type { AgentFixAlert, AgentTriageAlert } from './agent-triage-alert';
 import type { NewIncidentAlert } from './new-incident-alert';
 import { TeamAlertChannel } from './team-alert-channel';
 import { type TelegramSettings, TeamAlertsConfig } from './team-alerts.config';
-import { agentTriageMessage, newIncidentsMessage } from './telegram-message';
+import {
+  agentFixMessage,
+  agentTriageMessage,
+  newIncidentsMessage,
+} from './telegram-message';
 
 const TELEGRAM_API = 'https://api.telegram.org';
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -89,6 +93,19 @@ export class TelegramAlertChannel
     await this.broadcast(
       telegram,
       agentTriageMessage(alert, this.config.panelUrl),
+    );
+  }
+
+  async sendAgentFix(alert: AgentFixAlert) {
+    const telegram = this.config.telegram;
+
+    if (!telegram) {
+      return;
+    }
+
+    await this.broadcast(
+      telegram,
+      agentFixMessage(alert, this.config.panelUrl),
     );
   }
 

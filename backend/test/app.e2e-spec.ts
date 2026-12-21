@@ -112,6 +112,17 @@ type AgentTriage = {
   draftReply: string | null;
 };
 
+type AgentFix = {
+  id: number;
+  incidentId: number;
+  status: string;
+  patch: string;
+  summary: string;
+  reviewNote: string | null;
+  reviewedByName: string | null;
+  pullRequestUrl: string | null;
+};
+
 const bodyOf = <T>(response: { body: unknown }) => response.body as T;
 
 // O token do agente de triagem nos testes. Sem o gatilho da tarefa: os testes
@@ -753,6 +764,147 @@ describe('API (e2e)', () => {
     ]);
     // A triagem não é resposta da equipe: o relógio do SLA continua.
     expect(forAdmin.sla).toMatchObject({ state: 'ON_TIME', respondedAt: null });
+  });
+
+  it('keeps a fix from the agent away from the repository until an admin approves it', async () => {
+    const agent = bearer(AGENT_TOKEN);
+    const patch = [
+      'diff --git a/src/cfop.ts b/src/cfop.ts',
+      '--- a/src/cfop.ts',
+      '+++ b/src/cfop.ts',
+      '@@ -1 +1 @@',
+      "-export const CFOP = '5101';",
+      "+export const CFOP = '5102';",
+      '',
+    ].join('\n');
+    const fixesOf = async (incidentId: number) =>
+      (
+        (await getIncident(incidentId, admin.token)) as IncidentDetail & {
+          agentFixes: AgentFix[];
+        }
+      ).agentFixes;
+    const agentList = async (status: string) =>
+      bodyOf<{ items: AgentFix[] }>(
+        await http()
+          .get('/agent/fixes')
+          .query({ status })
+          .set(agent)
+          .expect(200),
+      ).items;
+    const review = (incidentId: number, fixId: number, body: object) =>
+      http().post(`/incidents/${incidentId}/fixes/${fixId}/review`).send(body);
+
+    const { id } = await openIncident(carla.token, 'CFOP errado na nota');
+    const created = bodyOf<{ fix: AgentFix }>(
+      await http()
+        .post(`/agent/incidents/${id}/triage`)
+        .set(agent)
+        .send({
+          category: 'Bug',
+          summary: 'O CFOP padrão está errado no código.',
+          fix: {
+            repository: 'acme/notas',
+            baseCommit: 'abc1234',
+            summary: 'Troca o CFOP padrão para 5102.',
+            patch,
+            testsRun: 'npm test: ok',
+          },
+        })
+        .expect(201),
+    );
+    const first = created.fix;
+    expect(first).toMatchObject({ status: 'PROPOSED', patch });
+
+    // O diff chega intacto ao admin, e nada dele ao cliente.
+    expect(await fixesOf(id)).toMatchObject([{ id: first.id, patch }]);
+    const forClient = await getIncident(id, carla.token);
+    expect(forClient).not.toHaveProperty('agentFixes');
+    expect(JSON.stringify(forClient)).not.toContain('acme/notas');
+
+    // Só admin revisa; o agente ainda não tem o que aplicar.
+    await review(id, first.id, { decision: 'APPROVE' })
+      .set(bearer(carla.token))
+      .expect(403);
+    await review(id, first.id, { decision: 'REQUEST_CHANGES' })
+      .set(bearer(admin.token))
+      .expect(400);
+    expect((await agentList('APPROVED')).map((fix) => fix.id)).not.toContain(
+      first.id,
+    );
+
+    // Ajuste pedido: o agente lê o pedido e manda a versão nova.
+    await review(id, first.id, {
+      decision: 'REQUEST_CHANGES',
+      note: 'Cubra também o CFOP 6102',
+    })
+      .set(bearer(admin.token))
+      .expect(200);
+    expect(
+      (await agentList('CHANGES_REQUESTED')).find((fix) => fix.id === first.id),
+    ).toMatchObject({ reviewNote: 'Cubra também o CFOP 6102' });
+
+    const second = bodyOf<AgentFix>(
+      await http()
+        .post(`/agent/fixes/${first.id}/versions`)
+        .set(agent)
+        .send({
+          repository: 'acme/notas',
+          summary: 'Troca o CFOP padrão e cobre o 6102.',
+          patch,
+        })
+        .expect(201),
+    );
+    // A mesma versão não é revisada duas vezes.
+    await http()
+      .post(`/agent/fixes/${first.id}/versions`)
+      .set(agent)
+      .send({ repository: 'acme/notas', summary: 'De novo', patch })
+      .expect(409);
+    expect(
+      (await fixesOf(id)).map(({ id: fixId, status }) => [fixId, status]),
+    ).toEqual([
+      [second.id, 'PROPOSED'],
+      [first.id, 'SUPERSEDED'],
+    ]);
+
+    // Aprovada: o agente vê o diff aprovado e registra o PR.
+    await review(id, second.id, { decision: 'APPROVE' })
+      .set(bearer(admin.token))
+      .expect(200);
+    await review(id, second.id, { decision: 'DISCARD' })
+      .set(bearer(admin.token))
+      .expect(409);
+    expect(
+      (await agentList('APPROVED')).find((fix) => fix.id === second.id),
+    ).toMatchObject({ patch, incidentId: id, reviewedByName: admin.name });
+
+    await http()
+      .post(`/agent/fixes/${second.id}/result`)
+      .set(agent)
+      .send({
+        outcome: 'PR_OPENED',
+        pullRequestUrl: 'https://github.com/outro/repo/pull/1',
+      })
+      .expect(400);
+    await http()
+      .post(`/agent/fixes/${second.id}/result`)
+      .set(agent)
+      .send({
+        outcome: 'PR_OPENED',
+        pullRequestUrl: 'https://github.com/acme/notas/pull/42',
+      })
+      .expect(201);
+    await http()
+      .post(`/agent/fixes/${second.id}/result`)
+      .set(agent)
+      .send({ outcome: 'FAILED', failureReason: 'tarde demais' })
+      .expect(409);
+
+    expect((await fixesOf(id))[0]).toMatchObject({
+      id: second.id,
+      status: 'PR_OPENED',
+      pullRequestUrl: 'https://github.com/acme/notas/pull/42',
+    });
   });
 
   it('deletes incidents softly, keeping them in the trash until restored', async () => {

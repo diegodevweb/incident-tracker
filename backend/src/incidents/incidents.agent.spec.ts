@@ -1,4 +1,10 @@
 import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  IncidentFixStatus,
   IncidentLevel,
   IncidentSource,
   IncidentStatus,
@@ -10,6 +16,7 @@ import { IncidentsService } from './incidents.service';
 import { TeamAlertsService } from '../team-alerts/team-alerts.service';
 import { AgentTriggerService } from '../agent/agent-trigger.service';
 import { CreateIncidentDto } from './dto/create-incident.dto';
+import { ReviewFixDto } from './dto/review-fix.dto';
 
 const admin: JwtPayload = {
   sub: 1,
@@ -48,14 +55,44 @@ const triage = {
   createdAt: new Date('2026-10-05T12:05:00Z'),
 };
 
+const PATCH =
+  'diff --git a/src/cfop.ts b/src/cfop.ts\n@@ -1 +1 @@\n-5101\n+5102\n';
+
+const fix = {
+  id: 5,
+  incidentId: 10,
+  triageId: 3,
+  repository: 'acme/notas',
+  baseCommit: 'abc1234',
+  summary: 'Troca o CFOP padrão para 5102.',
+  patch: PATCH,
+  testsRun: 'npm test: ok',
+  status: IncidentFixStatus.PROPOSED,
+  reviewedById: null,
+  reviewedAt: null,
+  reviewNote: null,
+  pullRequestUrl: null,
+  failureReason: null,
+  createdAt: new Date('2026-10-05T12:05:00Z'),
+  updatedAt: new Date('2026-10-05T12:05:00Z'),
+  reviewedBy: null,
+};
+
 describe('IncidentsService and the triage agent', () => {
   let prisma: {
-    incident: { findUnique: jest.Mock; update: jest.Mock; create: jest.Mock };
+    incident: {
+      findUnique: jest.Mock;
+      findUniqueOrThrow: jest.Mock;
+      update: jest.Mock;
+      create: jest.Mock;
+    };
+    incidentFix: { findFirst: jest.Mock; updateMany: jest.Mock };
     company: { findUnique: jest.Mock };
     user: { findMany: jest.Mock };
   };
   let agentTrigger: {
     incidentNeedsTriage: jest.Mock;
+    fixReviewed: jest.Mock;
     includesWebhook: boolean;
   };
   let service: IncidentsService;
@@ -87,6 +124,7 @@ describe('IncidentsService and the triage agent', () => {
     events: [],
     comments: [],
     triages: [triage],
+    fixes: [fix],
     ...overrides,
   });
 
@@ -94,13 +132,22 @@ describe('IncidentsService and the triage agent', () => {
     prisma = {
       incident: {
         findUnique: jest.fn().mockResolvedValue(incidentRow()),
+        findUniqueOrThrow: jest.fn().mockResolvedValue(incidentRow()),
         update: jest.fn().mockResolvedValue(incidentRow()),
         create: jest.fn().mockResolvedValue(incidentRow()),
+      },
+      incidentFix: {
+        findFirst: jest.fn().mockResolvedValue({ id: 5 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       company: { findUnique: jest.fn().mockResolvedValue({ id: 7 }) },
       user: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    agentTrigger = { incidentNeedsTriage: jest.fn(), includesWebhook: false };
+    agentTrigger = {
+      incidentNeedsTriage: jest.fn(),
+      fixReviewed: jest.fn(),
+      includesWebhook: false,
+    };
     service = new IncidentsService(
       prisma as unknown as PrismaService,
       {
@@ -145,6 +192,25 @@ describe('IncidentsService and the triage agent', () => {
       expect(detail).not.toHaveProperty('triages');
       expect(JSON.stringify(detail)).not.toContain(triage.draftReply);
       expect(JSON.stringify(detail)).not.toContain(triage.questions);
+    });
+
+    it('brings the proposed fixes to the admin, and never to the client', async () => {
+      const adminDetail = await service.getIncident(10, admin);
+      const clientDetail = await service.getIncident(10, client);
+
+      expect(adminDetail).toHaveProperty('agentFixes', [
+        expect.objectContaining({
+          id: 5,
+          repository: 'acme/notas',
+          patch: PATCH,
+          status: IncidentFixStatus.PROPOSED,
+          reviewedByName: null,
+        }),
+      ]);
+      expect(adminDetail).not.toHaveProperty('fixes');
+      expect(clientDetail).not.toHaveProperty('agentFixes');
+      expect(clientDetail).not.toHaveProperty('fixes');
+      expect(JSON.stringify(clientDetail)).not.toContain('acme/notas');
     });
 
     it('stays out of the client answer after the client writes', async () => {
@@ -261,5 +327,169 @@ describe('IncidentsService and the triage agent', () => {
         expect(agentTrigger.incidentNeedsTriage).toHaveBeenCalledTimes(calls);
       },
     );
+  });
+});
+
+describe('IncidentsService reviewing a fix', () => {
+  let prisma: {
+    incident: { findUniqueOrThrow: jest.Mock };
+    incidentFix: { findFirst: jest.Mock; updateMany: jest.Mock };
+  };
+  let agentTrigger: { fixReviewed: jest.Mock };
+  let service: IncidentsService;
+
+  const review = (decision: ReviewFixDto['decision'], note?: string) =>
+    Object.assign(new ReviewFixDto(), { decision, note });
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date('2026-10-05T13:00:00Z') });
+    prisma = {
+      incident: {
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 10,
+          companyId: 7,
+          createdAt: new Date('2026-10-05T12:00:00Z'),
+          priority: IncidentLevel.ERROR,
+          status: IncidentStatus.OPEN,
+          firstRespondedAt: null,
+          responsePriority: null,
+          reopenedAt: null,
+          reopenRespondedAt: null,
+          reopenResponsePriority: null,
+          n1ClassifiedAt: null,
+          deletedAt: null,
+          attachments: [],
+          events: [],
+          comments: [],
+          triages: [],
+          fixes: [{ ...fix, status: IncidentFixStatus.APPROVED }],
+        }),
+      },
+      incidentFix: {
+        findFirst: jest.fn().mockResolvedValue({ id: 5 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    agentTrigger = { fixReviewed: jest.fn() };
+    service = new IncidentsService(
+      prisma as unknown as PrismaService,
+      {
+        uploadObject: jest.fn(),
+        deleteObject: jest.fn(),
+        getDownloadUrl: jest.fn(),
+      },
+      {} as TeamAlertsService,
+      agentTrigger as unknown as AgentTriggerService,
+    );
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const updateArgs = () =>
+    (
+      prisma.incidentFix.updateMany.mock.calls as [
+        [{ where: unknown; data: unknown }],
+      ]
+    )[0][0];
+
+  it('approves a proposed fix and sends the agent to open the PR', async () => {
+    const detail = await service.reviewFix(
+      10,
+      5,
+      review('APPROVE', 'Título do PR: corrige o CFOP'),
+      admin,
+    );
+
+    expect(prisma.incidentFix.findFirst).toHaveBeenCalledWith({
+      where: { id: 5, incidentId: 10, incident: { deletedAt: null } },
+      select: { id: true },
+    });
+    expect(updateArgs()).toEqual({
+      where: {
+        id: 5,
+        status: {
+          in: [IncidentFixStatus.PROPOSED, IncidentFixStatus.FAILED],
+        },
+      },
+      data: {
+        status: IncidentFixStatus.APPROVED,
+        reviewedById: 1,
+        reviewedAt: new Date('2026-10-05T13:00:00Z'),
+        reviewNote: 'Título do PR: corrige o CFOP',
+        failureReason: null,
+      },
+    });
+    expect(agentTrigger.fixReviewed).toHaveBeenCalledWith(5, 10, 'APPROVED');
+    expect(detail).toHaveProperty('agentFixes', [
+      expect.objectContaining({ status: IncidentFixStatus.APPROVED }),
+    ]);
+  });
+
+  it('asks for changes with the note the agent will follow', async () => {
+    await service.reviewFix(
+      10,
+      5,
+      review('REQUEST_CHANGES', 'Cubra também o CFOP 6102'),
+      admin,
+    );
+
+    expect(updateArgs()).toMatchObject({
+      data: {
+        status: IncidentFixStatus.CHANGES_REQUESTED,
+        reviewNote: 'Cubra também o CFOP 6102',
+      },
+    });
+    expect(updateArgs().data).not.toHaveProperty('failureReason');
+    expect(agentTrigger.fixReviewed).toHaveBeenCalledWith(
+      5,
+      10,
+      'CHANGES_REQUESTED',
+    );
+  });
+
+  it('refuses to ask for changes without saying which', async () => {
+    await expect(
+      service.reviewFix(10, 5, review('REQUEST_CHANGES', ''), admin),
+    ).rejects.toThrow(BadRequestException);
+    expect(prisma.incidentFix.updateMany).not.toHaveBeenCalled();
+    expect(agentTrigger.fixReviewed).not.toHaveBeenCalled();
+  });
+
+  it('discards without waking the agent', async () => {
+    await service.reviewFix(10, 5, review('DISCARD'), admin);
+
+    expect(updateArgs()).toMatchObject({
+      where: {
+        status: {
+          in: [
+            IncidentFixStatus.PROPOSED,
+            IncidentFixStatus.CHANGES_REQUESTED,
+            IncidentFixStatus.FAILED,
+          ],
+        },
+      },
+      data: { status: IncidentFixStatus.DISCARDED, reviewNote: null },
+    });
+    expect(agentTrigger.fixReviewed).not.toHaveBeenCalled();
+  });
+
+  it('answers 409 when the fix already moved on', async () => {
+    prisma.incidentFix.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      service.reviewFix(10, 5, review('APPROVE'), admin),
+    ).rejects.toThrow(ConflictException);
+    expect(agentTrigger.fixReviewed).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 for a fix of another or a deleted ticket', async () => {
+    prisma.incidentFix.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.reviewFix(10, 5, review('APPROVE'), admin),
+    ).rejects.toThrow(NotFoundException);
+    expect(prisma.incidentFix.updateMany).not.toHaveBeenCalled();
   });
 });

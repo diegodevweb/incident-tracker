@@ -4,7 +4,7 @@ import { IncidentLevel, IncidentSource } from '@prisma/client';
 import type { NewIncidentAlert } from './new-incident-alert';
 import { TeamAlertsConfig } from './team-alerts.config';
 import { TelegramAlertChannel } from './telegram-alert-channel';
-import { agentTriageMessage } from './telegram-message';
+import { agentFixMessage, agentTriageMessage } from './telegram-message';
 
 const TOKEN = '123456:token-de-teste';
 
@@ -182,6 +182,7 @@ describe('TelegramAlertChannel', () => {
       nextSteps: null,
       questions: null,
       hasDraftReply: false,
+      fixRepository: null,
     };
 
     await channel.sendAgentTriage(triage);
@@ -195,6 +196,37 @@ describe('TelegramAlertChannel', () => {
 
   it('sends no triage without configuration', async () => {
     await channelWith({}).sendAgentTriage({} as never);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends the fix event to every chat', async () => {
+    const channel = channelWith({
+      TELEGRAM_BOT_TOKEN: TOKEN,
+      TELEGRAM_CHAT_ID: '111,-222',
+      PANEL_URL: 'https://painel.exemplo.com',
+    });
+    const fix = {
+      event: 'PR_OPENED' as const,
+      incidentId: 42,
+      title: 'Nota rejeitada',
+      repository: 'acme/notas',
+      summary: 'Troca o CFOP',
+      pullRequestUrl: 'https://github.com/acme/notas/pull/7',
+      failureReason: null,
+    };
+
+    await channel.sendAgentFix(fix);
+
+    const text = agentFixMessage(fix, 'https://painel.exemplo.com');
+    expect(sentBodies()).toEqual([
+      expect.objectContaining({ chat_id: '111', text, parse_mode: 'HTML' }),
+      expect.objectContaining({ chat_id: '-222', text, parse_mode: 'HTML' }),
+    ]);
+  });
+
+  it('sends no fix event without configuration', async () => {
+    await channelWith({}).sendAgentFix({} as never);
 
     expect(fetchMock).not.toHaveBeenCalled();
   });

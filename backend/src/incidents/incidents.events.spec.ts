@@ -82,6 +82,7 @@ describe('IncidentsService audit events', () => {
     events: [],
     comments: [],
     triages: [],
+    fixes: [],
     ...overrides,
   });
 

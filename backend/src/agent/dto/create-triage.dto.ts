@@ -1,3 +1,4 @@
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsEnum,
@@ -6,9 +7,11 @@ import {
   IsString,
   IsUrl,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
 import { IncidentLevel } from '@prisma/client';
 import { Trim } from '../../common/trim';
+import { ProposedFixDto } from './proposed-fix.dto';
 import {
   MAX_LONG_TEXT_LENGTH,
   MAX_VARCHAR_LENGTH,
@@ -74,4 +77,13 @@ export class CreateTriageDto {
   })
   @MaxLength(MAX_VARCHAR_LENGTH)
   sessionUrl?: string;
+
+  /**
+   * A correção, quando o agente conseguiu resolver: o diff, sem commit. Ela
+   * espera a aprovação da equipe no painel.
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ProposedFixDto)
+  fix?: ProposedFixDto;
 }

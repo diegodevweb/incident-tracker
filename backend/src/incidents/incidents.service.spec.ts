@@ -84,6 +84,7 @@ describe('IncidentsService access rules', () => {
           events: [],
           comments: [],
           triages: [],
+          fixes: [],
           company: {},
         }),
         findMany: jest.fn().mockResolvedValue([]),
@@ -133,6 +134,7 @@ describe('IncidentsService access rules', () => {
     events: [],
     comments: [],
     triages: [],
+    fixes: [],
     company: {},
   });
 
@@ -281,6 +283,7 @@ describe('IncidentsService access rules', () => {
         events: [],
         comments: [],
         triages: [],
+        fixes: [],
         company: { id: 7, name: 'Alfa Ltda' },
         createdBy: { id: 2, name: 'Cliente Alfa' },
       });

@@ -1,8 +1,9 @@
 import { IncidentLevel, IncidentSource } from '@prisma/client';
-import type { AgentTriageAlert } from './agent-triage-alert';
+import type { AgentFixAlert, AgentTriageAlert } from './agent-triage-alert';
 import type { NewIncidentAlert } from './new-incident-alert';
 import {
   MAX_LISTED_INCIDENTS,
+  agentFixMessage,
   agentTriageMessage,
   newIncidentsMessage,
 } from './telegram-message';
@@ -170,6 +171,7 @@ describe('agentTriageMessage', () => {
     nextSteps: null,
     questions: null,
     hasDraftReply: false,
+    fixRepository: null,
     ...overrides,
   });
 
@@ -214,6 +216,17 @@ describe('agentTriageMessage', () => {
     expect(text).toContain('rascunho de resposta ao cliente no painel');
   });
 
+  it('says when a fix waits for approval', () => {
+    const text = agentTriageMessage(
+      triage({ fixRepository: 'acme/notas' }),
+      PANEL,
+    );
+
+    expect(text).toContain(
+      '🛠 <b>Correção proposta</b> em acme/notas: revise o diff e aprove no painel. Nada vai para o repositório antes disso.',
+    );
+  });
+
   it('escapes what the agent wrote and keeps the message short', () => {
     const text = agentTriageMessage(
       triage({
@@ -235,5 +248,63 @@ describe('agentTriageMessage', () => {
       .replace(/&quot;/g, '"')
       .replace(/&amp;/g, '&');
     expect(visible.length).toBeLessThan(4096);
+  });
+});
+
+describe('agentFixMessage', () => {
+  const fix = (overrides: Partial<AgentFixAlert> = {}): AgentFixAlert => ({
+    event: 'PR_OPENED',
+    incidentId: 42,
+    title: 'Nota rejeitada na filial 3',
+    repository: 'acme/notas',
+    summary: 'Troca o CFOP padrão para 5102.',
+    pullRequestUrl: 'https://github.com/acme/notas/pull/7',
+    failureReason: null,
+    ...overrides,
+  });
+
+  it('links the pull request and leaves merge and deploy to the team', () => {
+    expect(agentFixMessage(fix(), PANEL)).toBe(
+      [
+        '✅ <b>PR aberto para o chamado #42</b>',
+        '<b>Nota rejeitada na filial 3</b>',
+        '',
+        'Repositório: acme/notas',
+        '',
+        '<a href="https://github.com/acme/notas/pull/7">Ver o pull request</a>',
+        'O merge e o deploy ficam com você.',
+        '',
+        '<a href="https://painel.exemplo.com/dashboard/incidents/42">Abrir no painel</a>',
+      ].join('\n'),
+    );
+  });
+
+  it('asks for a review of a new version', () => {
+    const text = agentFixMessage(
+      fix({ event: 'PROPOSED', pullRequestUrl: null }),
+      PANEL,
+    );
+
+    expect(text).toContain('🛠 <b>Nova versão da correção do chamado #42</b>');
+    expect(text).toContain('Troca o CFOP padrão para 5102.');
+    expect(text).toContain('Revise o diff e aprove no painel.');
+    expect(text).not.toContain('github.com');
+  });
+
+  it('says why the pull request was not opened, escaped', () => {
+    const text = agentFixMessage(
+      fix({
+        event: 'FAILED',
+        pullRequestUrl: null,
+        failureReason: 'error: patch failed: <src/cfop.ts>:1',
+      }),
+      null,
+    );
+
+    expect(text).toContain('⚠️ <b>Não consegui abrir o PR do chamado #42</b>');
+    expect(text).toContain(
+      'Motivo: error: patch failed: &lt;src/cfop.ts&gt;:1',
+    );
+    expect(text).not.toContain('<a ');
   });
 });

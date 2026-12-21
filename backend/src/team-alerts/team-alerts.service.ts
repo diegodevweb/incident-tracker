@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { AgentTriageAlert } from './agent-triage-alert';
+import type { AgentFixAlert, AgentTriageAlert } from './agent-triage-alert';
 import type { NewIncidentAlert } from './new-incident-alert';
 import { TeamAlertChannel } from './team-alert-channel';
 
@@ -54,6 +54,20 @@ export class TeamAlertsService {
     this.channel.sendAgentTriage(alert).catch((error: unknown) => {
       this.logger.error(
         `Triagem do chamado #${alert.incidentId} não enviada`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    });
+  }
+
+  /** Uma mensagem por evento de correção, como a triagem. */
+  agentFix(alert: AgentFixAlert) {
+    if (!this.channel.enabled) {
+      return;
+    }
+
+    this.channel.sendAgentFix(alert).catch((error: unknown) => {
+      this.logger.error(
+        `Aviso da correção do chamado #${alert.incidentId} não enviado`,
         error instanceof Error ? error.stack : undefined,
       );
     });

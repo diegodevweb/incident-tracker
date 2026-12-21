@@ -26,6 +26,7 @@ import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { CreatePreventiveActionDto } from './dto/create-preventive-action.dto';
 import { CreateIncidentCommentDto } from './dto/create-incident-comment.dto';
 import { DeleteIncidentDto } from './dto/delete-incident.dto';
+import { ReviewFixDto } from './dto/review-fix.dto';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -178,6 +179,21 @@ export class IncidentsController {
     @Req() request: AuthenticatedRequest,
   ) {
     return this.incidentsService.restoreIncident(id, request.user);
+  }
+
+  // A correção que o agente propôs: aprovar (ele abre o PR), pedir ajuste ou
+  // descartar. O merge e o deploy continuam com a equipe, fora do painel.
+  @Post(':id/fixes/:fixId/review')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  reviewFix(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('fixId', ParseIntPipe) fixId: number,
+    @Body() body: ReviewFixDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.incidentsService.reviewFix(id, fixId, body, request.user);
   }
 
   @Post('preventive-actions')
