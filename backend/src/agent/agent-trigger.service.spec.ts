@@ -92,7 +92,8 @@ describe('AgentTriggerService', () => {
         url: TRIGGER.url,
         headers: {
           authorization: `Bearer ${TRIGGER.token}`,
-          'anthropic-version': '2026-10-21',
+          'anthropic-version': '2023-06-01',
+          'anthropic-beta': 'experimental-cc-routine-2026-04-01',
           'content-type': 'application/json',
         },
         body: {

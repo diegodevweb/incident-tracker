@@ -19,9 +19,10 @@ export const MAX_TRIGGER_ATTEMPTS = 3;
 // Um Retry-After maior que isso é tratado como esse máximo.
 const MAX_RETRY_AFTER_MS = 60 * 60_000;
 const REQUEST_TIMEOUT_MS = 15_000;
-// A versão da API que a documentação do gatilho usa; o endpoint aceita todas
-// desde 2023-06-01 e responde igual em todas.
-const ANTHROPIC_VERSION = '2026-10-21';
+// Os headers do exemplo que o claude.ai mostra ao gerar o token do gatilho:
+// o endpoint das tarefas ainda é beta e pede o anthropic-beta.
+const ANTHROPIC_VERSION = '2023-06-01';
+const ANTHROPIC_BETA = 'experimental-cc-routine-2026-04-01';
 
 export type TriageReason = 'NEW' | 'REOPENED';
 export type FixReviewOutcome = 'APPROVED' | 'CHANGES_REQUESTED';
@@ -294,6 +295,7 @@ export class AgentTriggerService implements OnModuleInit, OnModuleDestroy {
         headers: {
           authorization: `Bearer ${token}`,
           'anthropic-version': ANTHROPIC_VERSION,
+          'anthropic-beta': ANTHROPIC_BETA,
           'content-type': 'application/json',
         },
         body: JSON.stringify({ text: triggerText(batch) }),
